@@ -7,13 +7,18 @@ set -euo pipefail
 
 MODE="${1:-run}"
 APP_NAME="MonitorFlux"
-BUNDLE_ID="app.monitorflux.MonitorFlux"
+DEFAULT_BUNDLE_ID="app.monitorflux.MonitorFlux"
 MIN_SYSTEM_VERSION="14.0"
 APP_VERSION="${APP_VERSION:-0.1.1}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
-APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
+BUNDLE_ID="${MONITORFLUX_BUNDLE_ID:-$DEFAULT_BUNDLE_ID}"
+APP_BUNDLE="${MONITORFLUX_APP_BUNDLE:-$DIST_DIR/$APP_NAME.app}"
+if [ "$MODE" = "--verify" ] || [ "$MODE" = "verify" ]; then
+  BUNDLE_ID="${MONITORFLUX_BUNDLE_ID:-$DEFAULT_BUNDLE_ID.Verification}"
+  APP_BUNDLE="${MONITORFLUX_APP_BUNDLE:-$DIST_DIR/$APP_NAME-Verify.app}"
+fi
 APP_CONTENTS="$APP_BUNDLE/Contents"
 APP_MACOS="$APP_CONTENTS/MacOS"
 APP_RESOURCES="$APP_CONTENTS/Resources"
@@ -21,10 +26,13 @@ APP_BINARY="$APP_MACOS/$APP_NAME"
 INFO_PLIST="$APP_CONTENTS/Info.plist"
 ICON_SOURCE="$ROOT_DIR/Assets/AppIcon.icns"
 
-# Any invocation replaces a running instance: two copies would fight for the gamma tables.
-# The app installs a SIGTERM handler that restores the color tables before exiting, so this
-# pkill doesn't leave the screen frozen at the last warmth.
-pkill -x "$APP_NAME" >/dev/null 2>&1 || true
+# Interactive launches replace the running instance: two live copies would fight for gamma.
+# Bundle-only and isolated verifier builds must not terminate a user's running app.
+case "$MODE" in
+  run|--safe|safe|--debug|debug|--logs|logs|--telemetry|telemetry)
+    pkill -x "$APP_NAME" >/dev/null 2>&1 || true
+    ;;
+esac
 
 # BUILD_CONFIG=release produces an optimized binary (used by make_dmg.sh); defaults to debug.
 BUILD_CONFIG="${BUILD_CONFIG:-debug}"
@@ -150,14 +158,34 @@ case "$MODE" in
     /usr/bin/log stream --info --style compact --predicate "subsystem == \"$BUNDLE_ID\""
     ;;
   --verify|verify)
-    SAFE_MODE=1
-    BACKGROUND=1
-    open_app
+    # Give every automated launch its own whole defaults domain (including AppKit defaults),
+    # and also enable the app-side write guard. Launch through NSWorkspace so we get the exact
+    # child PID; never use pgrep/pkill, which could match a user's already-running MonitorFlux.
+    /usr/bin/defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
+    verify_pid="$(
+      MONITORFLUX_SAFE_MODE=1 MONITORFLUX_SUPPRESS_PERSISTENCE=1 \
+        swift "$ROOT_DIR/script/launch_test_app.swift" "$APP_BUNDLE"
+    )"
+    cleanup_verify() {
+      if kill -0 "$verify_pid" >/dev/null 2>&1; then
+        kill -TERM "$verify_pid" >/dev/null 2>&1 || true
+        for _ in {1..40}; do
+          kill -0 "$verify_pid" >/dev/null 2>&1 || break
+          sleep 0.05
+        done
+      fi
+    }
+    trap cleanup_verify EXIT
     sleep 1
-    pgrep -x "$APP_NAME" >/dev/null
-    # A launch smoke check, not a session to keep: stop the instance we just started so it
-    # doesn't sit in the menu bar (a safe-mode copy squatting over any real one) after verify.
-    pkill -x "$APP_NAME" >/dev/null 2>&1 || true
+    kill -0 "$verify_pid" >/dev/null 2>&1
+    # A fresh verifier domain must not consume onboarding or persist any preference blob.
+    if /usr/bin/defaults read "$BUNDLE_ID" MonitorFlux.preferences.v1 >/dev/null 2>&1; then
+      echo "verify failed: automated launch persisted preferences" >&2
+      exit 1
+    fi
+    cleanup_verify
+    trap - EXIT
+    /usr/bin/defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
     ;;
   *)
     echo "usage: $0 [run|--safe|--bundle|--debug|--logs|--telemetry|--verify]" >&2

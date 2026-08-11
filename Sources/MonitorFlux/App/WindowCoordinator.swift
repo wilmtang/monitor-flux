@@ -95,7 +95,12 @@ final class WindowCoordinator {
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.center()
-        window.setFrameAutosaveName("MonitorFluxMainWindow")
+        // AppKit writes frame autosave directly through standard defaults, bypassing AppStore's
+        // preference-save guard. Automated/snapshot launches use an isolated defaults domain too,
+        // but omitting autosave here keeps even an ad-hoc suppressed launch side-effect free.
+        if !store.persistenceSuppressed {
+            window.setFrameAutosaveName("MonitorFluxMainWindow")
+        }
         return window
     }
 

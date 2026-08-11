@@ -1,10 +1,11 @@
 # Codebase audit remediation plan — 2026-08-11
 
-- Status: **Active**
+- Status: **Active — 1 of 24 findings closed**
 - Scope: bugs, hardware-safety invariants, performance, engineering quality, accessibility, and UX
 - Audit baseline: commit `fe94006e35abe953c72363fb468715481a6834c8` plus the pre-existing
   dirty working tree (25 modified files; 385 insertions, 174 deletions)
-- Production changes made by this audit: **None**
+- Production changes made by this audit: **MF-10 test-launch isolation** (implementation evidence
+  is tracked in the closure ledger; the original audit baseline below remains unchanged)
 
 ## Executive summary
 
@@ -51,9 +52,9 @@ or assistive-technology behavior.
   resource.
 - Ran `swift test`: **275 tests passed, 0 failures**.
 - Ran `swift build -Xswiftc -warnings-as-errors`: **passed**.
-- Did **not** run `./script/build_and_run.sh --verify`: MF-10 proves that the command can persist
-  real preferences, and the script would terminate the currently running MonitorFlux process.
-  This is a deliberate safety hold, not a green launch result.
+- At audit time, did **not** run `./script/build_and_run.sh --verify`: MF-10 proved that the command
+  could persist real preferences and terminate another MonitorFlux process. After MF-10 remediation,
+  the isolated verifier and all four smoke scenarios passed; see the closure ledger.
 
 ## Findings
 
@@ -749,8 +750,8 @@ not just the geometry smoke check. Hardware-safe runs cannot close the physical-
   blocking paths are identified, but MF-19 and MF-24 remain measurement-gated.
 - Private DisplayServices/IOAVService behavior can vary by macOS and hardware. Fake-backend success
   is necessary but not sufficient evidence.
-- `./script/build_and_run.sh --verify` is intentionally unrun until its persistence/process-isolation
-  defect is fixed or an isolated defaults domain is proven.
+- The original audit's launch-verification hold is closed by MF-10. Safe launches still do not prove
+  real hardware, focus, accessibility, private-framework, or LUT-restoration behavior.
 
 ## Closure ledger
 
@@ -765,7 +766,7 @@ not just the geometry smoke check. Hardware-safe runs cannot close the physical-
 | MF-07 | — | Open | Failed set/read combinations produce no false accepted state/fanout |
 | MF-08 | — | Open | Floor transition matrix including scheduled target preservation |
 | MF-09 | — | Open | Token/focus/Carbon tests plus live re-record |
-| MF-10 | — | Open | Automated launches isolate the whole defaults domain and own their PID |
+| MF-10 | Codex | Closed 2026-08-11 | `LaunchEnvironmentTests`; production-domain/PID before-after verifier probe; isolated `--verify` and all four smoke scenarios passed. Automated launches use distinct bundle IDs, suppress store/AppKit persistence, and terminate only their returned PID. |
 | MF-11 | — | Open | Connection-scoped state, coalesced AX announcement, Retry, and screenshots |
 | MF-12 | — | Open | Longitude-179, cross-midnight, place/system date-zone, DST, and polar fixtures |
 | MF-13 | — | Open | Equal-target event-token, value-only revision, duplicate-phase, tie, and wrap tests |

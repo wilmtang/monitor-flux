@@ -34,6 +34,12 @@ The dev scripts set it for you:
 | `./script/build_and_run.sh --safe` | safe | no |
 | `./script/build_and_run.sh --verify` | safe | no |
 | `./script/smoke_test.sh` | safe | no |
+
+`--verify` and `smoke_test.sh` also use a separate bundle identifier/defaults domain, set
+`MONITORFLUX_SUPPRESS_PERSISTENCE=1`, and terminate only the process each script launched. They do
+not consume onboarding, write the main-window autosave frame, or stop an already-running copy.
+Interactive `--safe` deliberately keeps normal preference persistence; safe mode is a hardware-write
+guard, not a disposable profile.
 | `swift test` | n/a | no (never launches the app) |
 
 To set it by hand: `MONITORFLUX_SAFE_MODE=1 open -n dist/MonitorFlux.app` (`open` forwards the

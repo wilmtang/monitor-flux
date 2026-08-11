@@ -43,9 +43,14 @@ guard let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[S
 }
 
 let displays = displayRects()
+let expectedPID = ProcessInfo.processInfo.environment["MONITORFLUX_TEST_PID"].flatMap(Int32.init)
 var sizableWindows = 0
 var offscreenWindows = 0
 for window in windows {
+    if let expectedPID {
+        let ownerPID = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+        guard ownerPID == expectedPID else { continue }
+    }
     let owner = (window[kCGWindowOwnerName as String] as? String) ?? ""
     guard owner.contains("MonitorFlux") else { continue }
     guard let boundsDict = window[kCGWindowBounds as String],

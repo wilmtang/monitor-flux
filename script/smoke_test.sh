@@ -27,12 +27,32 @@ set -euo pipefail
 # use XCUITest, which needs an Xcode app+UITest target — see README/AGENTS.md.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_BUNDLE="$ROOT_DIR/dist/MonitorFlux.app"
+APP_BUNDLE="$ROOT_DIR/dist/MonitorFlux-Smoke.app"
+TEST_BUNDLE_ID="app.monitorflux.MonitorFlux.Smoke"
+ACTIVE_PID=""
 
-pkill -x MonitorFlux >/dev/null 2>&1 || true
+/usr/bin/defaults delete "$TEST_BUNDLE_ID" >/dev/null 2>&1 || true
+
+cleanup_active_process() {
+  if [ -n "$ACTIVE_PID" ] && kill -0 "$ACTIVE_PID" >/dev/null 2>&1; then
+    kill -TERM "$ACTIVE_PID" >/dev/null 2>&1 || true
+    for _ in {1..40}; do
+      kill -0 "$ACTIVE_PID" >/dev/null 2>&1 || break
+      sleep 0.05
+    done
+  fi
+  ACTIVE_PID=""
+}
+trap cleanup_active_process EXIT
 
 # Build + sign the bundle without launching it (the scenarios below do their own launches).
-"$ROOT_DIR/script/build_and_run.sh" --bundle >/dev/null 2>&1 || true
+MONITORFLUX_APP_BUNDLE="$APP_BUNDLE" MONITORFLUX_BUNDLE_ID="$TEST_BUNDLE_ID" \
+  "$ROOT_DIR/script/build_and_run.sh" --bundle >/dev/null
+
+launch_fixture() {
+  MONITORFLUX_SAFE_MODE=1 MONITORFLUX_SUPPRESS_PERSISTENCE=1 "$@" \
+    swift "$ROOT_DIR/script/launch_test_app.swift" "$APP_BUNDLE"
+}
 
 # Safe mode: drive the UI but write no gamma/DDC/backlight, so the smoke test never
 # flickers the screen or fights f.lux/MonitorControl. The reopen scenario needs extra
@@ -42,13 +62,13 @@ run_scenario() {
   echo "scenario: MONITORFLUX_OPEN_MAIN=$mode"
   # -g launches in the background; combined with the app's non-activating test path, the
   # window appears for CGWindowList without stealing focus from the developer's work.
-  MONITORFLUX_SAFE_MODE=1 MONITORFLUX_OPEN_MAIN="$mode" /usr/bin/open -gn "$APP_BUNDLE"
+  ACTIVE_PID="$(launch_fixture env MONITORFLUX_OPEN_MAIN="$mode")"
   sleep "$settle"
   set +e
-  swift "$ROOT_DIR/script/check_main_window.swift"
+  MONITORFLUX_TEST_PID="$ACTIVE_PID" swift "$ROOT_DIR/script/check_main_window.swift"
   local result=$?
   set -e
-  pkill -x MonitorFlux >/dev/null 2>&1 || true
+  cleanup_active_process
   sleep 1
   return "$result"
 }
@@ -56,7 +76,7 @@ run_scenario() {
 # LaunchServices reports "Foreground" while the app has a Dock icon and "UIElement"
 # while it's a menu-bar accessory — the closest external observer of the Dock icon.
 app_type() {
-  lsappinfo info MonitorFlux 2>/dev/null | sed -n 's/.*type="\([^"]*\)".*/\1/p'
+  lsappinfo info -app "$1" 2>/dev/null | sed -n 's/.*type="\([^"]*\)".*/\1/p'
 }
 
 # Launch once with the Dock policy forced by MONITORFLUX_FORCE_DOCK, open the window, and
@@ -66,10 +86,9 @@ app_type() {
 run_dock_case() {
   local force="$1" want_type="$2" result=0 got_type
   echo "scenario: MONITORFLUX_FORCE_DOCK=$force (expect $want_type)"
-  MONITORFLUX_SAFE_MODE=1 MONITORFLUX_OPEN_MAIN=1 MONITORFLUX_FORCE_DOCK="$force" \
-    /usr/bin/open -gn "$APP_BUNDLE"
+  ACTIVE_PID="$(launch_fixture env MONITORFLUX_OPEN_MAIN=1 MONITORFLUX_FORCE_DOCK="$force")"
   sleep 2
-  got_type="$(app_type)"
+  got_type="$(app_type "$ACTIVE_PID")"
   if [ "$got_type" != "$want_type" ]; then
     echo "FAIL: expected $want_type with Show in Dock $force, got '$got_type'"
     result=1
@@ -78,10 +97,10 @@ run_dock_case() {
   # Dock icon but must still open and place its window, which is the mode the refactor
   # relies on activate()/orderFrontRegardless() for.
   set +e
-  swift "$ROOT_DIR/script/check_main_window.swift"
+  MONITORFLUX_TEST_PID="$ACTIVE_PID" swift "$ROOT_DIR/script/check_main_window.swift"
   [ $? -eq 0 ] || result=1
   set -e
-  pkill -x MonitorFlux >/dev/null 2>&1 || true
+  cleanup_active_process
   sleep 1
   return "$result"
 }
@@ -97,6 +116,12 @@ RESULT=0
 run_scenario 1 2 || RESULT=1
 run_scenario reopen 3 || RESULT=1
 run_dock_scenario || RESULT=1
+
+if /usr/bin/defaults read "$TEST_BUNDLE_ID" MonitorFlux.preferences.v1 >/dev/null 2>&1; then
+  echo "FAIL: smoke fixture persisted preferences"
+  RESULT=1
+fi
+/usr/bin/defaults delete "$TEST_BUNDLE_ID" >/dev/null 2>&1 || true
 
 if [ "$RESULT" -eq 0 ]; then
   echo "smoke test: PASS"

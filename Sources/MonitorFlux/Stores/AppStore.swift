@@ -115,12 +115,10 @@ final class AppStore: ObservableObject {
     /// tests don't fight f.lux/MonitorControl or flicker the screen — the UI still updates.
     let safeMode: Bool
 
-    /// True when a dev/test launch hook has mutated in-memory-only state that must never reach
-    /// disk: `MONITORFLUX_ZOOM_STEP` (a transient zoom) or `MONITORFLUX_FAKE_DISPLAYS` (mock
-    /// displays that get seeded into `displayPreferences` and `displayOrder`). While set, every
-    /// preferences save is skipped, so a screenshot run can't overwrite the user's real config —
-    /// the same class of accident as seeding a UI-test state over live prefs.
-    private let persistenceSuppressed: Bool
+    /// True for an explicit isolated verifier launch or a capture hook that mutates test-only
+    /// state. Every preferences save is skipped; `WindowCoordinator` applies the same contract to
+    /// AppKit frame autosave, which otherwise writes around this store.
+    let persistenceSuppressed: Bool
 
     let locationService = LocationService()
     let keyboardService = KeyboardControlService()
@@ -179,18 +177,7 @@ final class AppStore: ObservableObject {
     init() {
         let environment = ProcessInfo.processInfo.environment
         safeMode = environment["MONITORFLUX_SAFE_MODE"] == "1"
-        // Any hook that mutates prefs in memory only (a transient zoom, injected mock displays)
-        // must never persist — see `persistenceSuppressed`.
-        persistenceSuppressed = environment["MONITORFLUX_ZOOM_STEP"] != nil
-            || environment["MONITORFLUX_FAKE_DISPLAYS"] != nil
-            || environment["MONITORFLUX_LOCATION_DEMO"] != nil
-            || environment["MONITORFLUX_DOCK_ON_AFTER"] != nil
-            // Both Dock-recording hooks flip Show in Dock through the real toggle for the capture;
-            // neither should persist the flip over the user's real choice.
-            || environment["MONITORFLUX_DOCK_OFF_AFTER"] != nil
-            // The hint-collapse recording drives the real dismiss path (writes hideNoExternalsHint);
-            // suppress so a recording run never permanently hides the user's hint.
-            || environment["MONITORFLUX_DISMISS_HINT_AFTER"] != nil
+        persistenceSuppressed = LaunchEnvironment.suppressesPersistence(environment)
         preferences = PreferencesStore.load().normalized()
         // Test hook: `MONITORFLUX_ZOOM_STEP=N` opens the window at a given zoom step
         // (0…8) without persisting it, so a screenshot run can verify zoom rendering
