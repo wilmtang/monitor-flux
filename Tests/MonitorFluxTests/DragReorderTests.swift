@@ -62,4 +62,21 @@ final class DragReorderTests: XCTestCase {
         XCTAssertEqual(down.order, ["ext", "builtin"]) // span(ext)=174, half=87, 90>87 → swap
         XCTAssertEqual(down.offset, 90 - 174, accuracy: 0.0001)
     }
+
+    func testKeyboardMoveUsesSameOneStepOrderMutation() {
+        XCTAssertEqual(
+            DragReorder.move(order: ["a", "b", "c"], key: "b", direction: .up),
+            ["b", "a", "c"]
+        )
+        XCTAssertEqual(
+            DragReorder.move(order: ["a", "b", "c"], key: "b", direction: .down),
+            ["a", "c", "b"]
+        )
+    }
+
+    func testKeyboardMoveIsNoOpAtBoundariesAndForMissingKey() {
+        XCTAssertEqual(DragReorder.move(order: ["a", "b"], key: "a", direction: .up), ["a", "b"])
+        XCTAssertEqual(DragReorder.move(order: ["a", "b"], key: "b", direction: .down), ["a", "b"])
+        XCTAssertEqual(DragReorder.move(order: ["a", "b"], key: "z", direction: .up), ["a", "b"])
+    }
 }

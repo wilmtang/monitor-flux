@@ -135,7 +135,7 @@ struct DiagnosticsView: View {
             }
             LabeledContent("Dimming", value: dimmingLabel(display, preferences))
             LabeledContent("Warmth opt-in", value: preferences.colorEnabled ? "On" : "Off")
-            LabeledContent("Scheduled", value: scheduledControlsLabel(preferences, isBuiltIn: display.isBuiltIn))
+            LabeledContent("Scheduled", value: scheduledControlsLabel(display, preferences))
         }
     }
 
@@ -151,10 +151,12 @@ struct DiagnosticsView: View {
                 .zoomFont(.caption)
                 .foregroundStyle(.secondary)
 
+            // Same action as the Schedule pane's button, so it carries the same plain-language
+            // label — "gamma" belongs in the ⓘ tooltips, not on a control.
             Button {
                 store.disableColorAndRestore()
             } label: {
-                Label("Disable Gamma and Restore", systemImage: "arrow.uturn.backward.circle")
+                Label("Turn off warmth & reset colors", systemImage: "arrow.uturn.backward.circle")
             }
             .settingsPushButton()
         }
@@ -214,13 +216,23 @@ struct DiagnosticsView: View {
         return "\(store.dimmingMode(for: display).label) · \(hardware) · software \(preferences.gammaBrightness)%"
     }
 
-    private func scheduledControlsLabel(_ preferences: DisplayPreferences, isBuiltIn: Bool) -> String {
+    /// What the schedule actually governs here. Read through the store's
+    /// `isBrightnessScheduled`/`isContrastScheduled` — the same predicates the planner uses — not
+    /// the raw preference flags, so this pane can't claim a control is scheduled when it's
+    /// excluded (the macOS-managed built-in backlight, or contrast with no DDC path). A flag
+    /// that's on but inert is called out rather than hidden: that's exactly the kind of
+    /// "why isn't this doing anything" a bug report needs.
+    private func scheduledControlsLabel(_ display: DisplayInfo, _ preferences: DisplayPreferences) -> String {
         var scheduled: [String] = []
-        if preferences.scheduleBrightness {
+        if store.isBrightnessScheduled(display) {
             scheduled.append("brightness \(preferences.dayBrightness)→\(preferences.nightBrightness)%")
+        } else if preferences.scheduleBrightness {
+            scheduled.append("brightness on, not applied (macOS owns the built-in backlight)")
         }
-        if preferences.scheduleContrast, !isBuiltIn {
+        if store.isContrastScheduled(display) {
             scheduled.append("contrast \(preferences.dayContrast)→\(preferences.nightContrast)%")
+        } else if preferences.scheduleContrast {
+            scheduled.append("contrast on, not applied (no DDC path)")
         }
         return scheduled.isEmpty ? "Nothing" : scheduled.joined(separator: " · ")
     }
@@ -304,7 +316,7 @@ struct DiagnosticsView: View {
             }
             lines.append("Dimming: \(dimmingLabel(display, preferences))")
             lines.append("Warmth opt-in: \(preferences.colorEnabled ? "on" : "off")")
-            lines.append("Scheduled: \(scheduledControlsLabel(preferences, isBuiltIn: display.isBuiltIn))")
+            lines.append("Scheduled: \(scheduledControlsLabel(display, preferences))")
         }
         return lines.joined(separator: "\n")
     }

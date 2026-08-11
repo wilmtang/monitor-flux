@@ -164,12 +164,214 @@ final class ScheduledHardwareTests: XCTestCase {
         )
     }
 
-    func testRetainOnlyDropsDisconnectedDisplays() {
+    func testClearingAllAfterDisplayRefreshReemitsUnchangedTargets() {
+        let both = context(scheduleBrightness: true, scheduleContrast: true)
+        let initial = ScheduledHardware.plan(
+            displays: [both], schedule: schedule, minuteOfDay: 12 * 60,
+            state: ScheduledHardware.State()
+        )
+
+        var refreshedState = initial.state
+        refreshedState.clearAll()
+        let refreshed = ScheduledHardware.plan(
+            displays: [both], schedule: schedule, minuteOfDay: 12 * 60,
+            state: refreshedState
+        )
+
+        XCTAssertEqual(refreshed.writes, initial.writes)
+    }
+
+    /// `clearAll` is what keeps the map from growing across reconnects, so it must drop *every*
+    /// display's entry — not just the one being re-planned.
+    func testClearingAllDropsEveryDisplaysTracking() {
+        let token = ScheduledHardware.EventToken(
+            activeEvent: schedule.events.first,
+            timelineEvents: schedule.events
+        )
         var state = ScheduledHardware.State()
-        state.brightness = [1: 90, 2: 80]
-        state.contrast = [2: 70]
-        state.retainOnly([1])
-        XCTAssertEqual(state.brightness, [1: 90])
+        state.brightness = [
+            1: .init(target: 90, eventToken: token),
+            2: .init(target: 80, eventToken: token),
+        ]
+        state.contrast = [2: .init(target: 70, eventToken: token)]
+        state.clearAll()
+        XCTAssertTrue(state.brightness.isEmpty)
         XCTAssertTrue(state.contrast.isEmpty)
+    }
+
+    func testEqualTargetsStillEmitAtPhaseBoundaryOnlyOnce() {
+        var display = context(scheduleContrast: true)
+        display.preferences.dayBrightness = 70
+        display.preferences.sunsetBrightness = 70
+        display.preferences.dayContrast = 60
+        display.preferences.sunsetContrast = 60
+
+        let before = ScheduledHardware.plan(
+            displays: [display], schedule: schedule, minuteOfDay: 19 * 60 + 59,
+            state: ScheduledHardware.State()
+        )
+        let boundary = ScheduledHardware.plan(
+            displays: [display], schedule: schedule, minuteOfDay: 20 * 60,
+            state: before.state
+        )
+        XCTAssertEqual(boundary.writes.count, 2)
+        XCTAssertEqual(Set(boundary.writes.map(\.control)), Set([.brightness, .contrast]))
+
+        let nextTick = ScheduledHardware.plan(
+            displays: [display], schedule: schedule, minuteOfDay: 20 * 60,
+            state: boundary.state
+        )
+        XCTAssertTrue(nextTick.writes.isEmpty)
+    }
+
+    func testDuplicatePhaseEventsHaveDistinctTokens() {
+        let duplicateSunset = ResolvedSchedule(
+            events: [
+                .init(minute: 420, phase: .sunset),
+                .init(minute: 600, phase: .daytime),
+                .init(minute: 1_200, phase: .sunset),
+                .init(minute: 1_260, phase: .bedtime),
+            ],
+            dayStartMinutes: 600,
+            sunsetMinutes: 1_200,
+            bedtimeStartMinutes: 1_260,
+            wakeMinutes: 420,
+            transitionMinutes: 0,
+            followsSun: true,
+            sunsetSqueezed: false
+        )
+        var display = context()
+        display.preferences.sunsetBrightness = 55
+
+        let evening = ScheduledHardware.plan(
+            displays: [display], schedule: duplicateSunset, minuteOfDay: 1_200,
+            state: ScheduledHardware.State()
+        )
+        let predawn = ScheduledHardware.plan(
+            displays: [display], schedule: duplicateSunset, minuteOfDay: 420,
+            state: evening.state
+        )
+        XCTAssertEqual(predawn.writes.map(\.target), [55])
+    }
+
+    func testCrossMidnightEqualTargetBoundaryEmits() {
+        var preferences = AppPreferences.defaults
+        preferences.coolStartMinutes = 60
+        preferences.sunsetStartMinutes = 1_200
+        preferences.warmStartMinutes = 1_380
+        preferences.transitionMinutes = 0
+        let wrapped = ResolvedSchedule.setTimes(preferences)
+        var display = context()
+        display.preferences.nightBrightness = 77
+        display.preferences.dayBrightness = 77
+
+        let before = ScheduledHardware.plan(
+            displays: [display], schedule: wrapped, minuteOfDay: 59,
+            state: ScheduledHardware.State()
+        )
+        let boundary = ScheduledHardware.plan(
+            displays: [display], schedule: wrapped, minuteOfDay: 60,
+            state: before.state
+        )
+        XCTAssertEqual(boundary.writes.map(\.target), [77])
+    }
+
+    func testTimelineRevisionCanEmitOrSynchronizeEqualCurrentTarget() {
+        var revisedPreferences = AppPreferences.defaults
+        revisedPreferences.sunsetStartMinutes += 5
+        let revised = ResolvedSchedule.setTimes(revisedPreferences)
+        let initial = ScheduledHardware.plan(
+            displays: [context()], schedule: schedule, minuteOfDay: 12 * 60,
+            state: ScheduledHardware.State()
+        )
+
+        let automatic = ScheduledHardware.plan(
+            displays: [context()], schedule: revised, minuteOfDay: 12 * 60,
+            state: initial.state
+        )
+        XCTAssertEqual(automatic.writes.map(\.target), [90])
+
+        let userEdit = ScheduledHardware.plan(
+            displays: [context()], schedule: revised, minuteOfDay: 12 * 60,
+            state: initial.state,
+            timelineRevisionPolicy: .synchronizeWhenTargetUnchanged
+        )
+        XCTAssertTrue(userEdit.writes.isEmpty)
+        let nextTimer = ScheduledHardware.plan(
+            displays: [context()], schedule: revised, minuteOfDay: 12 * 60,
+            state: userEdit.state
+        )
+        XCTAssertTrue(nextTimer.writes.isEmpty)
+    }
+
+    func testCollapsedTieProducesOneBoundaryToken() {
+        var preferences = AppPreferences.defaults
+        preferences.sunsetStartMinutes = preferences.coolStartMinutes
+        preferences.transitionMinutes = 0
+        let tied = ResolvedSchedule.setTimes(preferences)
+        XCTAssertEqual(tied.events.filter { $0.minute == preferences.coolStartMinutes }.count, 1)
+
+        let before = ScheduledHardware.plan(
+            displays: [context()], schedule: tied,
+            minuteOfDay: preferences.coolStartMinutes - 1,
+            state: ScheduledHardware.State()
+        )
+        let boundary = ScheduledHardware.plan(
+            displays: [context()], schedule: tied,
+            minuteOfDay: preferences.coolStartMinutes,
+            state: before.state
+        )
+        XCTAssertEqual(boundary.writes.count, 1)
+        let sameMinute = ScheduledHardware.plan(
+            displays: [context()], schedule: tied,
+            minuteOfDay: preferences.coolStartMinutes,
+            state: boundary.state
+        )
+        XCTAssertTrue(sameMinute.writes.isEmpty)
+    }
+
+    func testValueOnlyRevisionWritesOnlyWhenCurrentRoundedOutputChanges() {
+        var display = context()
+        let initial = ScheduledHardware.plan(
+            displays: [display], schedule: schedule, minuteOfDay: 12 * 60,
+            state: ScheduledHardware.State()
+        )
+
+        display.preferences.nightBrightness = 1
+        let inactiveEdit = ScheduledHardware.plan(
+            displays: [display], schedule: schedule, minuteOfDay: 12 * 60,
+            state: initial.state
+        )
+        XCTAssertTrue(inactiveEdit.writes.isEmpty)
+        XCTAssertEqual(inactiveEdit.state, initial.state)
+
+        display.preferences.dayBrightness = 89
+        let activeEdit = ScheduledHardware.plan(
+            displays: [display], schedule: schedule, minuteOfDay: 12 * 60,
+            state: inactiveEdit.state
+        )
+        XCTAssertEqual(activeEdit.writes.map(\.target), [89])
+
+        let equalRounded = ScheduledHardware.plan(
+            displays: [display], schedule: schedule, minuteOfDay: 12 * 60,
+            state: activeEdit.state
+        )
+        XCTAssertTrue(equalRounded.writes.isEmpty)
+    }
+
+    func testFadeTargetEditThatRoundsToSameOutputStaysQuiet() {
+        var display = context()
+        let firstFadeMinute = schedule.events.first(where: { $0.phase == .sunset })!.minute + 1
+        let initial = ScheduledHardware.plan(
+            displays: [display], schedule: schedule, minuteOfDay: firstFadeMinute,
+            state: ScheduledHardware.State()
+        )
+        display.preferences.sunsetBrightness -= 1
+        let roundedEqualEdit = ScheduledHardware.plan(
+            displays: [display], schedule: schedule, minuteOfDay: firstFadeMinute,
+            state: initial.state
+        )
+        XCTAssertTrue(roundedEqualEdit.writes.isEmpty)
+        XCTAssertEqual(roundedEqualEdit.state, initial.state)
     }
 }

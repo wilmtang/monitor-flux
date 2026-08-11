@@ -195,11 +195,14 @@ pkill -x MonitorFlux || true
   **times**, the Set-times/Follow-sunset source, and the fade — use plain bindings and deliberately
   do **not** change warmth's mode: the same times drive each monitor's scheduled brightness/contrast
   too, so adjusting Wake for a scheduled brightness must not flip warmth from Off/Fixed into
-  Automatic. Time edits go through `timeAnchorBinding` → `commitTimeEdit`, which *reads* the
-  solar-adjusted ("effective") anchor, so in Follow-sunset mode the curve, dots, and steppers show
-  the computed sunrise/sunset (`ColorSchedule.resolved`). The preview is always temporary:
-  `clearSchedulePreview` restores the live values whenever the Schedule pane reloads, the settings
-  window loses key focus, the mode leaves clock, or Refresh is tapped.
+  Automatic. Time edits (curve dot drags and the steppers) go through `commitTimeEdit`, and the
+  rows *read* the solar-adjusted ("effective") anchor via `displayedMinutes(for:)`, so in
+  Follow-sunset mode the curve, dots, and steppers show the computed sunrise/sunset
+  (`ColorSchedule.resolved`). The preview is always temporary: `clearSchedulePreview` restores the
+  live values whenever the Schedule pane reloads, the settings window loses key focus, or Refresh
+  is tapped — plus when warmth **leaves** clock mode. That last one is a *transition* test
+  (`SchedulePreview.endsPreview`), not `colorMode != .clock`: hardware-chart scrubs run with
+  warmth Off/Fixed, and a state test cancelled them on the next unrelated preference write.
 - `Views/HardwareScheduleChart.swift`: the per-display brightness/contrast schedule chart (display
   pane ▸ Advanced), the smaller sibling of `FluxCurveEditor`. Its "now" line is draggable and
   scrub-previews through the same `previewScheduleColor` — but passes `adoptClockMode: false` so
@@ -257,7 +260,14 @@ pkill -x MonitorFlux || true
   builds drop the grant after each rebuild because the code hash changes; run
   `./script/make_dev_cert.sh` once to create a stable "MonitorFlux Dev" cert (build_and_run.sh
   then signs with it, or with `SIGN_IDENTITY` if set) so the grant persists. Custom hotkeys
-  (`HotKeyCenter`, Carbon) need no Accessibility — prefer them for testing.
+  (`HotKeyCenter`, Carbon) need no Accessibility — prefer them when testing a **live** build.
+  Note they are **not** available under `--safe`: `refreshHotKeys` registers nothing in safe mode,
+  so a shortcut has to be exercised on a live run (or the store method called directly).
+- A `ShortcutRecorder` that's armed **claims the media-key tap** (`AppStore.beginRecordingShortcut`
+  → `KeyboardControlService.onRecordShortcut`). The tap is a session tap at the head of the queue,
+  so without this an already-bound combo is consumed by its current action and never reaches the
+  recorder's `NSEvent` monitor — making an assigned media key impossible to reassign. While armed
+  the key is swallowed, so testing a combination never moves brightness or volume.
 - **Never drive the built-in panel's real backlight automatically.** macOS manages it
   (auto-brightness, Night Shift); the *schedule* and the *media keys* must leave it alone —
   forcing a level fights macOS and jumps brightness on launch. Only *user-initiated* actions

@@ -25,6 +25,14 @@ final class LaunchEnvironmentTests: XCTestCase {
             "MONITORFLUX_DISMISS_HINT_AFTER",
             "MONITORFLUX_SNAPSHOT",
             "MONITORFLUX_SHOW_ONBOARDING",
+            "MONITORFLUX_SHORTCUT_WARNING_DEMO",
+            "MONITORFLUX_APPEARANCE",
+            "MONITORFLUX_LOCATION_RECOVERY_DEMO",
+            "MONITORFLUX_CORRUPT_PREFERENCES_DEMO",
+            "MONITORFLUX_POPUP_SCROLL_TO_LAST",
+            "MONITORFLUX_NATIVE_BRIGHTNESS_FAILURE_DEMO",
+            "MONITORFLUX_DDC_FAILURE_DEMO",
+            "MONITORFLUX_HARDWARE_PREVIEW_DEMO",
         ] {
             XCTAssertTrue(
                 LaunchEnvironment.suppressesPersistence([key: "fixture"]),

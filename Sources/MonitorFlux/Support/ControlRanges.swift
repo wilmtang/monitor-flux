@@ -14,6 +14,5 @@ enum ControlRanges {
     static let bedtimeLeadMinutes = 240...720
     static let hardwarePercent = 0...100
     static let gammaBrightnessPercent = 0...150
-    static let gammaContrastPercent = 0...200
     static let ddcDisplayIndex = 1...8
 }

@@ -229,6 +229,20 @@ struct ColorScheduleView: View {
                 // Location only feeds the sun math, so these rows belong to Follow-sunset.
                 LocationField()
 
+                if store.preferences.recoveredInvalidLocation {
+                    WarningCard(
+                        title: "Saved location was invalid",
+                        message: "The saved location was invalid. Choose a location or use this Mac's location.",
+                        onClose: { store.dismissInvalidLocationRecovery() },
+                        closeHelp: "Dismiss invalid location warning"
+                    ) {
+                        Button("Use my location") { store.requestLocation() }
+                    }
+                    .accessibilityLabel(
+                        "Saved location was invalid. Choose a location or use this Mac's location."
+                    )
+                }
+
                 if let mismatch = store.locationMismatch {
                     // Traveling: the Mac's clock and the schedule's place disagree. A hint
                     // only — the searched location is never overwritten without the user.
@@ -423,19 +437,6 @@ struct ColorScheduleView: View {
                 preferences[keyPath: keyPath] = newValue
                 preferences.colorMode = .clock
             }
-        }
-    }
-
-    /// A binding for a phase's start *time*, shared by the curve handle and the time stepper.
-    ///
-    /// Read returns the *displayed* anchor from the resolved day — derived from the sun and the
-    /// wake time in Follow-sunset mode — so the chart, dots, and steppers all show what's
-    /// actually applied. Write commits the edit via `commitTimeEdit`.
-    private func timeAnchorBinding(_ phase: ColorPhase) -> Binding<Int> {
-        Binding {
-            displayedMinutes(for: phase)
-        } set: { newValue in
-            commitTimeEdit(phase, rawMinute: newValue)
         }
     }
 

@@ -13,16 +13,24 @@ import SwiftUI
 /// chain: SwiftUI doesn't reliably route key events to an embedded NSView, but a local
 /// monitor sees every key the app receives — including ⌘ combos, which arrive as keyDown
 /// events here before they're turned into menu key-equivalents.
+///
+/// Media keys need a second capture path. The media-key `CGEventTap` is a session tap at the
+/// head of the queue, so a combo that already has a binding is consumed there and never reaches
+/// any `NSEvent` monitor — which made an assigned media key impossible to reassign. While armed,
+/// the recorder therefore also claims the tap (`AppStore.beginRecordingShortcut`), which routes
+/// the resolved key here and swallows it. The monitor still covers the tap-is-off case.
 struct ShortcutRecorder: View {
+    @EnvironmentObject private var store: AppStore
     let label: String
     var icon: String?
     var suggestedShortcut: GlobalShortcut?
     var mediaShortcut: MediaKeyShortcut?
-    var hasConflict = false
+    var conflictMessage: String?
     @Binding var shortcut: ShortcutBinding?
 
     @State private var isRecording = false
     @State private var monitor: Any?
+    @State private var recordingToken: ShortcutRecordingSession.Token?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -33,10 +41,10 @@ struct ShortcutRecorder: View {
             }
             Text(label)
             Spacer()
-            if hasConflict, !isRecording {
+            if let conflictMessage, !isRecording {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.yellow)
-                    .help("This shortcut is already used by another app — pick a different combination.")
+                    .help(conflictMessage)
             }
             Button {
                 toggle()
@@ -150,28 +158,39 @@ struct ShortcutRecorder: View {
         }
     }
 
+    /// Commit a resolved media key, from either capture path (the tap while it's active, or the
+    /// local monitor when it isn't).
+    private func record(_ media: MediaKeyShortcut) {
+        if mediaShortcut?.matches(
+            keyCode: media.keyCode,
+            control: media.control,
+            shift: media.shift,
+            command: media.command,
+            option: media.option
+        ) == true {
+            // This action already uses that media key path; leave the custom override
+            // empty so the built-in binding remains visible and active.
+            shortcut = nil
+        } else {
+            // User is assigning a different media key to this action.
+            shortcut = .media(media)
+        }
+        stop()
+    }
+
     private func start() {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.keyWindow?.makeKey()
         isRecording = true
+        // Claim the media-key tap for the duration, so an *already bound* combo can be
+        // reassigned instead of being consumed by its current action.
+        recordingToken = store.beginRecordingShortcut(
+            onCancel: { finishLocally() },
+            onRecord: { media in record(media) }
+        )
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .systemDefined]) { event in
             if let media = Self.mediaShortcut(from: event) {
-                if mediaShortcut?.matches(
-                    keyCode: media.keyCode,
-                    control: media.control,
-                    shift: media.shift,
-                    command: media.command,
-                    option: media.option
-                ) == true {
-                    // This action already uses that media key path; leave the custom override
-                    // empty so the built-in binding remains visible and active.
-                    shortcut = nil
-                    stop()
-                } else {
-                    // User is assigning a different media key to this action.
-                    shortcut = .media(media)
-                    stop()
-                }
+                record(media)
                 // Swallow managed media keys while recording so testing a binding doesn't
                 // also change brightness or volume underneath the recorder.
                 return nil
@@ -206,6 +225,16 @@ struct ShortcutRecorder: View {
     }
 
     private func stop() {
+        if let recordingToken {
+            store.endRecordingShortcut(recordingToken)
+        }
+        finishLocally()
+    }
+
+    /// Tear down only this row's AppKit/SwiftUI state. Store-driven takeover/focus cancellation
+    /// uses this without attempting to end the new owner's token.
+    private func finishLocally() {
+        recordingToken = nil
         isRecording = false
         if let monitor {
             NSEvent.removeMonitor(monitor)

@@ -10,6 +10,7 @@ import SwiftUI
 /// configuration lives in the on-demand window opened from the footer.
 struct QuickControlsView: View {
     @EnvironmentObject private var store: AppStore
+    @State private var cardsContentHeight: CGFloat = PopupLayout.initialCardRegionHeight
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -19,7 +20,41 @@ struct QuickControlsView: View {
             if store.displays.isEmpty {
                 emptyHint("No displays detected — connect a monitor to control its brightness and color here.")
             } else {
-                DisplayCardsList(displays: store.orderedDisplays)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        DisplayCardsList(
+                            displays: store.orderedDisplays,
+                            onEnsureVisible: { key, anchor in
+                                proxy.scrollTo(key, anchor: anchor)
+                            }
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
+                        .background(
+                            GeometryReader { geometry in
+                                Color.clear.preference(
+                                    key: CardsContentHeightKey.self,
+                                    value: geometry.size.height
+                                )
+                            }
+                        )
+                    }
+                    .frame(height: PopupLayout.cardRegionHeight(
+                        contentHeight: cardsContentHeight,
+                        visibleFrameHeight: popupVisibleFrameHeight
+                    ))
+                    .onPreferenceChange(CardsContentHeightKey.self) { height in
+                        guard height > 0 else { return }
+                        cardsContentHeight = height
+                    }
+                    .onAppear {
+                        guard ProcessInfo.processInfo.environment["MONITORFLUX_POPUP_SCROLL_TO_LAST"] == "1",
+                              let lastKey = store.orderedDisplays.last?.key
+                        else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                            proxy.scrollTo(lastKey, anchor: .bottom)
+                        }
+                    }
+                }
                 // Only the built-in panel is present: name what the user would gain by plugging
                 // a monitor in, instead of leaving the area looking like nothing's missing.
                 // Once read it's noise, so its ✕ hides it for good.
@@ -71,6 +106,12 @@ struct QuickControlsView: View {
             }
         }
         .onDisappear { store.quickControlsPopupVisible = false }
+    }
+
+    private var popupVisibleFrameHeight: CGFloat {
+        NSApp.keyWindow?.screen?.visibleFrame.height
+            ?? NSScreen.main?.visibleFrame.height
+            ?? 500
     }
 
     /// Hide the no-externals hint for good, animating the layout collapse so the popup re-lays
@@ -288,6 +329,7 @@ struct QuickControlsView: View {
 private struct DisplayCardsList: View {
     @EnvironmentObject private var store: AppStore
     let displays: [DisplayInfo]
+    var onEnsureVisible: (String, UnitPoint) -> Void = { _, _ in }
 
     @State private var drag = DragReorderState()
     @State private var heights: [String: CGFloat] = [:]
@@ -308,12 +350,16 @@ private struct DisplayCardsList: View {
                     let isDragging = drag.draggingKey == key
                     DisplayCardView(
                         display: display,
+                        position: (order.firstIndex(of: key) ?? 0) + 1,
+                        totalCount: order.count,
                         isDragging: isDragging,
                         onDragChanged: { translationHeight in
                             handleDragChanged(key: key, translationHeight: translationHeight)
                         },
-                        onDragEnded: { handleDragEnded() }
+                        onDragEnded: { handleDragEnded() },
+                        onMove: { direction in handleMove(key: key, direction: direction) }
                     )
+                    .id(key)
                     .background(heightReader(key: key))
                     .scaleEffect(isDragging ? 1.04 : 1, anchor: .center)
                     .shadow(
@@ -350,7 +396,14 @@ private struct DisplayCardsList: View {
                 drag.begin(key: key, order: order)
             }
         }
+        let previousOrder = drag.liveOrder
         drag.update(translationHeight: translationHeight, heights: heights, spacing: Self.spacing)
+        if drag.liveOrder != previousOrder {
+            // Keep the lifted card in the viewport as it crosses off-screen neighbors. Because
+            // every card is laid out inside the scroll view, the pure swap math can continue
+            // traversing the full list while this follows its stable key.
+            onEnsureVisible(key, translationHeight >= 0 ? .bottom : .top)
+        }
     }
 
     private func handleDragEnded() {
@@ -361,6 +414,18 @@ private struct DisplayCardsList: View {
         if let committed {
             store.setDisplayOrder(committed)
         }
+    }
+
+    private func handleMove(key: String, direction: DragReorder.Direction) {
+        let moved = DragReorder.move(order: order, key: key, direction: direction)
+        guard moved != order else {
+            return
+        }
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+            drag.liveOrder = moved
+        }
+        store.setDisplayOrder(moved)
+        onEnsureVisible(key, .center)
     }
 }
 
@@ -413,6 +478,13 @@ private struct CardHeightKey: PreferenceKey {
     }
 }
 
+private struct CardsContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 // MARK: - Per-display card
 
 /// One display's controls in the popup. Keep sliders visible so opening the menu is enough
@@ -420,9 +492,13 @@ private struct CardHeightKey: PreferenceKey {
 private struct DisplayCardView: View {
     @EnvironmentObject private var store: AppStore
     let display: DisplayInfo
+    let position: Int
+    let totalCount: Int
     var isDragging = false
     var onDragChanged: (CGFloat) -> Void = { _ in }
     var onDragEnded: () -> Void = {}
+    var onMove: (DragReorder.Direction) -> Void = { _ in }
+    @FocusState private var reorderFocused: Bool
 
     var body: some View {
         let preferences = store.displayPreferences(for: display)
@@ -444,7 +520,27 @@ private struct DisplayCardView: View {
                             .onChanged { onDragChanged($0.translation.height) }
                             .onEnded { _ in onDragEnded() }
                     )
-                    .help("Drag to reorder")
+                    .focusable()
+                    .focused($reorderFocused)
+                    .onMoveCommand { direction in
+                        switch direction {
+                        case .up:
+                            move(.up)
+                        case .down:
+                            move(.down)
+                        default:
+                            break
+                        }
+                    }
+                    .accessibilityLabel("Reorder \(display.name)")
+                    .accessibilityValue("\(position) of \(totalCount)")
+                    .accessibilityActions {
+                        Button("Move Up") { move(.up) }
+                            .disabled(position <= 1)
+                        Button("Move Down") { move(.down) }
+                            .disabled(position >= totalCount)
+                    }
+                    .help("Drag to reorder, or focus and press Up or Down")
                 Button {
                     dismissMenuBarPopup()
                     store.openSettings(.display(display.key))
@@ -468,7 +564,7 @@ private struct DisplayCardView: View {
             }
 
             if display.isBuiltIn {
-                builtInControls(preferences)
+                builtInControls
             } else {
                 externalControls(preferences)
             }
@@ -477,9 +573,39 @@ private struct DisplayCardView: View {
         .background(popupCardBackground())
     }
 
+    private func move(_ direction: DragReorder.Direction) {
+        let canMove = switch direction {
+        case .up: position > 1
+        case .down: position < totalCount
+        }
+        guard canMove else {
+            return
+        }
+        onMove(direction)
+        reorderFocused = true
+        let newPosition = direction == .up ? position - 1 : position + 1
+        NSAccessibility.post(
+            element: NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: "\(display.name), \(newPosition) of \(totalCount)",
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
+    }
+
+    /// The built-in card reads everything it needs through the store's routing helpers, so
+    /// (unlike `externalControls`) it takes no `DisplayPreferences`.
     @ViewBuilder
-    private func builtInControls(_ preferences: DisplayPreferences) -> some View {
+    private var builtInControls: some View {
         brightnessRow
+        if let failure = store.nativeBrightnessFailures[display.id] {
+            compactFailureRow(
+                title: "Couldn't apply Brightness",
+                message: failure,
+                retry: { store.retryNativeBrightnessRead(for: display) }
+            )
+        }
         if !store.canUseNativeBrightness(display) {
             caption("Software dimming (built-in panel has no backlight control)")
         } else if store.brightnessControlKind(for: display) == .softwareOnly {
@@ -492,6 +618,10 @@ private struct DisplayCardView: View {
     @ViewBuilder
     private func externalControls(_ preferences: DisplayPreferences) -> some View {
         brightnessRow
+        if store.canUseDDC(for: display),
+           let failure = store.ddcFailure(for: display, control: "brightness") {
+            ddcFailureRow(failure, control: "brightness", title: "Brightness")
+        }
 
         switch store.brightnessControlKind(for: display) {
         case .shade:
@@ -527,6 +657,9 @@ private struct DisplayCardView: View {
                     store.setHardwareContrast(Int(newValue.rounded()), for: display)
                 }
             }
+            if let failure = store.ddcFailure(for: display, control: "contrast") {
+                ddcFailureRow(failure, control: "contrast", title: "Contrast")
+            }
 
             // Volume only when the monitor actually has speakers (or the user forced it on)
             // — a speakerless display gets no useless volume slider.
@@ -538,8 +671,43 @@ private struct DisplayCardView: View {
                     range: ControlRanges.hardwarePercent,
                     readout: "\(preferences.hardwareVolume)%"
                 ) { store.setHardwareVolume(Int($0.rounded()), for: display) }
+                if let failure = store.ddcFailure(for: display, control: "volume") {
+                    ddcFailureRow(failure, control: "volume", title: "Volume")
+                }
             }
         }
+    }
+
+    private func ddcFailureRow(
+        _ failure: DDCWriteFailure,
+        control: String,
+        title: String
+    ) -> some View {
+        compactFailureRow(
+            title: "Couldn't apply \(title)",
+            message: "The requested value is saved. \(failure.message)",
+            retry: { store.retryDDC(for: display, control: control) }
+        )
+    }
+
+    private func compactFailureRow(
+        title: String,
+        message: String,
+        retry: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(.orange)
+            Text(title)
+                .font(.caption2)
+            Spacer(minLength: 4)
+            Button("Retry", action: retry)
+                .buttonStyle(.borderless)
+                .font(.caption2)
+        }
+        .help(message)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title). \(message). Retry.")
     }
 
     /// The one Brightness slider, on the unified 0…100 position scale for every path —

@@ -12,6 +12,8 @@ enum SolarCalculator {
     struct Times: Equatable, Sendable {
         var sunriseMinutes: Int?
         var sunsetMinutes: Int?
+        var sunrise: Date?
+        var sunset: Date?
     }
 
     /// Standard altitude of the sun's center at sunrise/sunset (accounts for refraction).
@@ -23,14 +25,30 @@ enum SolarCalculator {
         date: Date,
         timeZone: TimeZone
     ) -> Times {
+        times(
+            latitude: latitude,
+            longitude: longitude,
+            date: date,
+            locationTimeZone: timeZone,
+            outputTimeZone: timeZone
+        )
+    }
+
+    static func times(
+        latitude: Double,
+        longitude: Double,
+        date: Date,
+        locationTimeZone: TimeZone,
+        outputTimeZone: TimeZone
+    ) -> Times {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
+        calendar.timeZone = locationTimeZone
         let components = calendar.dateComponents([.year, .month, .day], from: date)
         guard let year = components.year,
               let month = components.month,
               let day = components.day
         else {
-            return Times(sunriseMinutes: nil, sunsetMinutes: nil)
+            return Times(sunriseMinutes: nil, sunsetMinutes: nil, sunrise: nil, sunset: nil)
         }
 
         let degToRad = Double.pi / 180.0
@@ -67,31 +85,35 @@ enum SolarCalculator {
 
         // Polar day (sun always up) or polar night (sun always down).
         guard cosHourAngle >= -1, cosHourAngle <= 1 else {
-            return Times(sunriseMinutes: nil, sunsetMinutes: nil)
+            return Times(sunriseMinutes: nil, sunsetMinutes: nil, sunrise: nil, sunset: nil)
         }
 
         let hourAngle = acos(cosHourAngle) * radToDeg
         let julianRise = solarTransit - hourAngle / 360.0
         let julianSet = solarTransit + hourAngle / 360.0
 
-        let sunrise = localMinuteOfDay(julianDate: julianRise, calendar: calendar)
-        let sunset = localMinuteOfDay(julianDate: julianSet, calendar: calendar)
-
-        // When the entered coordinates don't match the system time zone (longitude far from
-        // the zone's UTC offset), the computed rise/set can land on different local days and
-        // come back inverted (sunrise after sunset). Feeding that into the schedule would
-        // make it run backwards — warm at midday, cool at night — so discard it and let the
-        // caller fall back to the manual sunrise/sunset anchors.
+        let sunrise = absoluteDate(julianDate: julianRise)
+        let sunset = absoluteDate(julianDate: julianSet)
         guard sunrise < sunset else {
-            return Times(sunriseMinutes: nil, sunsetMinutes: nil)
+            return Times(sunriseMinutes: nil, sunsetMinutes: nil, sunrise: nil, sunset: nil)
         }
 
-        return Times(sunriseMinutes: sunrise, sunsetMinutes: sunset)
+        var outputCalendar = Calendar(identifier: .gregorian)
+        outputCalendar.timeZone = outputTimeZone
+        return Times(
+            sunriseMinutes: localMinuteOfDay(date: sunrise, calendar: outputCalendar),
+            sunsetMinutes: localMinuteOfDay(date: sunset, calendar: outputCalendar),
+            sunrise: sunrise,
+            sunset: sunset
+        )
     }
 
-    private static func localMinuteOfDay(julianDate: Double, calendar: Calendar) -> Int {
+    private static func absoluteDate(julianDate: Double) -> Date {
         let unix = (julianDate - 2440587.5) * 86400.0
-        let date = Date(timeIntervalSince1970: unix)
+        return Date(timeIntervalSince1970: unix)
+    }
+
+    private static func localMinuteOfDay(date: Date, calendar: Calendar) -> Int {
         let components = calendar.dateComponents([.hour, .minute], from: date)
         let minutes = (components.hour ?? 0) * 60 + (components.minute ?? 0)
         return ((minutes % 1440) + 1440) % 1440

@@ -31,11 +31,11 @@ enum GammaPlan {
                 // The software-brightness value always applies; `DimmingMode` only routes the
                 // unified control (`.hardware` clears the value when selected, rather than
                 // gating it here — no hidden interactions).
-                brightnessPercent: displayPreferences.gammaBrightness,
-                // Software (gamma) contrast was removed: it only ever produced a banding-prone
-                // approximation, and the built-in panel — its only would-be user — has no real
-                // contrast control. Contrast is now a DDC (external monitor) hardware control only.
-                contrastPercent: 100
+                //
+                // There is deliberately no software-contrast term: it only ever produced a
+                // banding-prone approximation, and the built-in panel — its only would-be user —
+                // has no real contrast control. Contrast is a DDC (external monitor) control only.
+                brightnessPercent: displayPreferences.gammaBrightness
             )
             guard !adjustment.isNeutral else {
                 continue

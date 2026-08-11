@@ -61,7 +61,7 @@ final class HotkeyBindingsTests: XCTestCase {
         XCTAssertNil(maps.media[MediaKeyShortcut(keyCode: MediaKey.brightnessDown, shift: true)])
     }
 
-    func testTwoActionsOnTheSameMediaComboAreFlaggedAsConflicts() {
+    func testTwoActionsOnTheSameMediaComboAreFlaggedAndNeitherIsActive() {
         // Record brightness-up's own media combo onto contrast-up: both now claim it, so both
         // are flagged (only one can win the route) instead of one silently shadowing the other.
         let combo = MediaKeyShortcut(keyCode: MediaKey.brightnessUp)
@@ -69,13 +69,49 @@ final class HotkeyBindingsTests: XCTestCase {
             bindings: [HotKeyAction.contrastUp.rawValue: .media(combo)],
             fineAdjustmentsEnabled: false
         )
-        XCTAssertTrue(maps.mediaConflicts.contains(.contrastUp))
-        XCTAssertTrue(maps.mediaConflicts.contains(.brightnessUp))
+        XCTAssertEqual(maps.internalConflictPartners[.contrastUp], [.brightnessUp])
+        XCTAssertEqual(maps.internalConflictPartners[.brightnessUp], [.contrastUp])
+        XCTAssertNil(maps.media[combo])
     }
 
     func testDistinctMediaCombosReportNoConflict() {
         let maps = HotkeyBindings.maps(bindings: [:], fineAdjustmentsEnabled: true)
-        XCTAssertTrue(maps.mediaConflicts.isEmpty)
+        XCTAssertTrue(maps.internalConflictPartners.isEmpty)
+    }
+
+    func testDuplicateKeyboardCombosAreOrderIndependentAndRegisterNeitherOwner() {
+        let combo = GlobalShortcut(keyCode: 0, carbonModifiers: 256)
+        let forward: [String: ShortcutBinding] = [
+            HotKeyAction.brightnessUp.rawValue: .keyboard(combo),
+            HotKeyAction.contrastUp.rawValue: .keyboard(combo),
+        ]
+        let reverse = Dictionary(uniqueKeysWithValues: forward.reversed())
+
+        for bindings in [forward, reverse] {
+            let maps = HotkeyBindings.maps(bindings: bindings, fineAdjustmentsEnabled: false)
+            XCTAssertTrue(maps.carbon.isEmpty)
+            XCTAssertEqual(maps.internalConflictPartners[.brightnessUp], [.contrastUp])
+            XCTAssertEqual(maps.internalConflictPartners[.contrastUp], [.brightnessUp])
+        }
+    }
+
+    func testUnsafeAndUnknownBindingsNeverReachActiveMaps() {
+        let maps = HotkeyBindings.maps(
+            bindings: [
+                HotKeyAction.brightnessUp.rawValue: .keyboard(
+                    GlobalShortcut(keyCode: 11, carbonModifiers: 0)
+                ),
+                HotKeyAction.volumeUp.rawValue: .keyboard(
+                    GlobalShortcut(keyCode: 999, carbonModifiers: 256)
+                ),
+                HotKeyAction.colorWarmer.rawValue: .media(MediaKeyShortcut(keyCode: 999)),
+                "unknownAction": .keyboard(GlobalShortcut(keyCode: 12, carbonModifiers: 256)),
+            ],
+            fineAdjustmentsEnabled: false
+        )
+        XCTAssertTrue(maps.carbon.isEmpty)
+        XCTAssertFalse(maps.media.values.contains(.colorWarmer))
+        XCTAssertEqual(maps.invalidActions, [.brightnessUp, .volumeUp, .colorWarmer])
     }
 
     func testFineCustomBindingIsInertWhileTheMasterIsOff() {

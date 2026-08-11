@@ -55,7 +55,7 @@ MONITORFLUX_OPEN_MAIN=1`.
 
 | Variable | Value | Effect |
 |---|---|---|
-| `MONITORFLUX_OPEN_MAIN` | `1` / `reopen` | open the main window on launch (`reopen` = open, close, reopen — the Settings-again path) |
+| `MONITORFLUX_OPEN_MAIN` | `1` / `reopen` / `activate` | open the main window on launch (`reopen` = open, close, reopen — the Settings-again path; `activate` opens it key/active, the only way window-scoped shortcuts like ⌘+/⌘−/⌘0 and ⌃⌘S can fire — it steals focus, so verification only) |
 | `MONITORFLUX_SELECT` | `general` / `keyboard` / `color` / `diagnostics` / `display` / `display:<name>` | select a sidebar pane (`display` = first external; `display:<substr>` targets one by name) |
 | `MONITORFLUX_FAKE_DISPLAYS` | count (1–4) | inject mock displays (index 0 DDC, 1 non-DDC, 2 AirPlay/virtual…) alongside the real ones |
 | `MONITORFLUX_EXPAND_ADVANCED` | `1` | force a display pane's Advanced block open (persisted toggle is bypassed for the shot) |
@@ -64,8 +64,17 @@ MONITORFLUX_OPEN_MAIN=1`.
 | `MONITORFLUX_ZOOM_STEP` | `0`–`8` | settings-window zoom step |
 | `MONITORFLUX_OPEN_POPUP` | `1` | open the menu-bar popup |
 | `MONITORFLUX_SHOW_OSD` / `MONITORFLUX_OSD_FRACTION` / `MONITORFLUX_OSD_HOLD` | — / 0…1 / `1` | drive the OSD bezel for capture (`OSD_HOLD` keeps it up ~60 s) |
-| `MONITORFLUX_FORCE_DOCK` / `MONITORFLUX_DOCK_OFF_AFTER` | on-off / seconds | force Dock presence / drop it after a delay |
+| `MONITORFLUX_FORCE_DOCK` / `MONITORFLUX_DOCK_OFF_AFTER` / `MONITORFLUX_DOCK_ON_AFTER` | on-off / seconds / seconds | force Dock presence / drop it after a delay / raise it after a delay (the two `_AFTER` hooks drive the real toggle for a recording, with persistence suppressed) |
+| `MONITORFLUX_LOCATION_DEMO` / `MONITORFLUX_LOCATION_QUERY` | search query / prefix | pin a searched place in Follow-sunset (`tokyo` trips the traveling hint on a Pacific-time Mac) / open the Location row mid-search showing the suggestion list. Both in-memory only; pair with `SELECT=color SCROLL_TO=schedule` |
 | `MONITORFLUX_SHOW_ONBOARDING` / `MONITORFLUX_ONBOARDING_PAGE` | `1` / page index | show onboarding at a given page |
+| `MONITORFLUX_SHORTCUT_WARNING_DEMO` | `unsafe` / `internal` / `external` | seed the Keyboard pane's unsafe-import warning or an internal/external recorder conflict; in-memory only |
+| `MONITORFLUX_APPEARANCE` | `light` / `dark` | force a snapshot fixture appearance without changing the Mac's setting; in-memory only |
+| `MONITORFLUX_LOCATION_RECOVERY_DEMO` | `1` | seed the persistent invalid-location recovery warning in Follow-sunset; in-memory only |
+| `MONITORFLUX_CORRUPT_PREFERENCES_DEMO` | `1` | seed the corrupt-settings recovery warning in General ▸ Backup; pair with `MONITORFLUX_SCROLL_TO=backup`; in-memory only |
+| `MONITORFLUX_POPUP_SCROLL_TO_LAST` | `1` | scroll the popup card viewport to the last display for reachability captures; pair with `MONITORFLUX_OPEN_POPUP=1` |
+| `MONITORFLUX_NATIVE_BRIGHTNESS_FAILURE_DEMO` | `read` or `unread` | seed the built-in backlight failure card without calling DisplayServices; in-memory only |
+| `MONITORFLUX_DDC_FAILURE_DEMO` | `brightness`, `contrast`, or `volume` | seed a scoped external-display write failure without calling DDC; pair with fake displays |
+| `MONITORFLUX_HARDWARE_PREVIEW_DEMO` | `1` | seed scheduled brightness/contrast and hold a 10:00 PM preview for the display-pane Reset row; pair with a fake DDC display |
 | `MONITORFLUX_DISMISS_HINT_AFTER` | seconds | auto-dismiss the "no external monitors" hint |
 
 Screenshots are taken by window id (`script/_shot_sck.swift`), or the app can shoot *itself* —

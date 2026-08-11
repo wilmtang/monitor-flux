@@ -15,6 +15,27 @@ import Foundation
 /// position is continuous). Heights are per-card so cards of different sizes (the short built-in
 /// card vs a tall external card) swap at the correct threshold.
 enum DragReorder {
+    enum Direction {
+        case up
+        case down
+    }
+
+    /// One keyboard/assistive-technology step. Returning the original array at either boundary
+    /// keeps persistence idempotent and gives the view a single mutation path for drag, AX, and
+    /// Full Keyboard Access.
+    static func move(order: [String], key: String, direction: Direction) -> [String] {
+        guard let index = order.firstIndex(of: key) else {
+            return order
+        }
+        let destination = direction == .up ? index - 1 : index + 1
+        guard order.indices.contains(destination) else {
+            return order
+        }
+        var result = order
+        result.swapAt(index, destination)
+        return result
+    }
+
     static func resolve(
         order: [String],
         draggingKey: String,

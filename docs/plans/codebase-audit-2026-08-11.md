@@ -1,11 +1,21 @@
 # Codebase audit remediation plan — 2026-08-11
 
-- Status: **Active — 1 of 24 findings closed**
+- Status: **Active — 15 of 24 findings closed**
 - Scope: bugs, hardware-safety invariants, performance, engineering quality, accessibility, and UX
 - Audit baseline: commit `fe94006e35abe953c72363fb468715481a6834c8` plus the pre-existing
   dirty working tree (25 modified files; 385 insertions, 174 deletions)
-- Production changes made by this audit: **MF-10 test-launch isolation** (implementation evidence
-  is tracked in the closure ledger; the original audit baseline below remains unchanged)
+- Production changes made by this audit: **MF-01 topology write barrier implementation, MF-02
+  completion-aware connection-scoped DDC executor, MF-03 baseline fail-closed I/O, MF-04 retryable
+  gamma restoration implementation, MF-05 physical/profile gamma ownership, MF-06 transactional
+  hardware preview implementation, MF-07 native-backlight accepted-state handling, MF-08 safety-floor
+  restoration, MF-09 recorder ownership
+  implementation, MF-10 test-launch isolation, MF-12/MF-16 solar/location provenance, MF-13/MF-14
+  schedule event ownership/value-sensitive editing, MF-15 preview/live built-in routing parity, and
+  MF-17/MF-18 shortcut validation/conflict hardening, MF-20 bounded fallback execution,
+  MF-21 bounded popup implementation, MF-22 accessible reorder implementation, MF-23
+  corrupt-settings recovery, and MF-11 scoped hardware-write failure/Retry implementation**
+  (implementation evidence is tracked in the closure
+  ledger; the original audit baseline below remains unchanged)
 
 ## Executive summary
 
@@ -744,10 +754,13 @@ not just the geometry smoke check. Hardware-safe runs cannot close the physical-
 
 - No real DDC, gamma, native backlight, KVM/hotplug, Accessibility, VoiceOver, or keyboard delivery
   was exercised by this documentation-only audit.
-- No UI was changed, so no screenshot was required for this plan; every future UI remediation is
-  subject to the screenshot rules in `AGENTS.md`.
-- Place-query latency and CoreAudio/IORegistry refresh duration were not benchmarked; their static
-  blocking paths are identified, but MF-19 and MF-24 remain measurement-gated.
+- UI remediation was inspected in isolated light/dark safe-mode fixtures. These captures prove
+  layout/copy only, not backend delivery, real focus, or assistive-technology behavior.
+- Release probes on the current built-in-only host measured CoreAudio at 0.057 ms p95 and a forced
+  external-display IORegistry walk at 8.910 ms p95, both below the explicit 25 ms/provider budget.
+  MF-19 still needs a representative dock plus display-audio device run before closure. Full-resource
+  place queries measured 0.393 ms p95 common, 1.035 ms no-match, 1.020 ms partial ZIP, and at most
+  0.050 ms for exact ZIP/coordinate/nearest paths, below the 8 ms/query budget; MF-24 is closed.
 - Private DisplayServices/IOAVService behavior can vary by macOS and hardware. Fake-backend success
   is necessary but not sufficient evidence.
 - The original audit's launch-verification hold is closed by MF-10. Safe launches still do not prove
@@ -757,27 +770,27 @@ not just the geometry smoke check. Hardware-safe runs cannot close the physical-
 
 | ID | Owner | Status | Required closing evidence |
 | --- | --- | --- | --- |
-| MF-01 | — | Open | Automatic/user gateway barrier, in-flight fencing, token replay, and physical wake/hotplug proof |
-| MF-02 | — | Open | Bounded/final/fair/per-key-45 ms/globally serial tests plus identical-EDID and real-drag proof |
-| MF-03 | — | Open | Reset/read/set/quit sequence; failed read emits no adjusted table; retry uses real LUT |
-| MF-04 | — | Open | Failed restore retry plus removal/ID-reuse proof |
-| MF-05 | — | Open | Same-owner/profile plus mirror migrate/restore/discard lifecycle tests |
-| MF-06 | — | Open | Connection-scoped preview, schedule-off/rebase matrix, physical restore, and screenshot |
-| MF-07 | — | Open | Failed set/read combinations produce no false accepted state/fanout |
-| MF-08 | — | Open | Floor transition matrix including scheduled target preservation |
-| MF-09 | — | Open | Token/focus/Carbon tests plus live re-record |
+| MF-01 | Codex | Implemented; physical proof open | Reconfiguration enters a generation barrier immediately; DDC connections invalidate synchronously, already-entered work quiesces with stale completion ignored, and settled refresh is the single replay. Schedule/follow/gamma/preview/shade/native user gateways are gated; native intent replays only by surviving stable key. Scheduler hold/entered-generation tests pass; physical wake/hotplug/KVM and direct gamma/backlight instrumentation remain open. |
+| MF-02 | Codex | Implemented; real-hardware proof open | Completion-aware executor keeps one active globally and one latest pending per full generation/routing/effective/persistent/control key, rotates noisy keys fairly, preserves leading/final values and 45 ms per-key start spacing, and isolates suffixed identical-EDID keys. Six slow/fast/invalidation/fairness tests pass; a real slow/failing drag remains open. |
+| MF-03 | Codex | Closed 2026-08-11 | Injectable reset/read/write boundary; read failure performs no synthetic or adjusted write, owns no baseline/applied state, and quit does not reset again. A later real nonlinear read succeeds without another reset; ambiguous failed writes retain the real baseline for retry/quit restoration. Five service tests pass. |
+| MF-04 | Codex | Implemented; UI/identity proof open | Per-display restore clears ownership only after success, retains failed baseline/applied state, reports failure in gamma status, and retries to success. Near-control error UI and A→B recyclable-ID proof remain coupled to MF-05/MF-11 and open. |
+| MF-05 | Codex | Closed 2026-08-11 | Gamma journals bind to stable physical identity plus deterministic ICC fingerprint and migrate across routing changes. Eleven service tests cover direct A→B ID reuse, same-owner refresh, profile P→Q, mirrored→unmirrored, master A→B with live restore, and pending-restore discard before route reuse. |
+| MF-06 | Codex | Implemented; matrix/physical proof open | `HardwarePreviewJournal` captures connection-scoped live targets once, rebases owned current outputs, restores before schedule/routing/floor changes, discards on topology loss, and exposes one Previewing/Reset row. Eighteen preview/journal tests and the isolated light fixture pass; the full store schedule-off/sibling/route matrix and real DDC restore remain open. |
+| MF-07 | Codex | Closed 2026-08-11 | Injectable native backend boundary distinguishes write acceptance from readback. Success updates once without a read; set failure re-reads once, never caches the request, and suppresses follower fanout; set/read failure retains the last authoritative level. OSD reads authoritative state, a keyed Retry warning is exposed, three fake tests and the light safe-mode fixture pass. |
+| MF-08 | Codex | Closed 2026-08-11 | `HybridBrightnessTests` covers black/sub-floor/above-floor restoration plus hybrid/software scheduled-position preservation; `setDimToBlack` clamps unscheduled gamma and re-routes active schedules. |
+| MF-09 | Codex | Implemented; physical proof open | `ShortcutRecordingSessionTests` covers takeover/stale-token/cancel; window/app resignation and close cancel; fake registrar proves suspend/restore. Still requires controlled live existing-binding/media-key re-record proof before closure. |
 | MF-10 | Codex | Closed 2026-08-11 | `LaunchEnvironmentTests`; production-domain/PID before-after verifier probe; isolated `--verify` and all four smoke scenarios passed. Automated launches use distinct bundle IDs, suppress store/AppKit persistence, and terminate only their returned PID. |
-| MF-11 | — | Open | Connection-scoped state, coalesced AX announcement, Retry, and screenshots |
-| MF-12 | — | Open | Longitude-179, cross-midnight, place/system date-zone, DST, and polar fixtures |
-| MF-13 | — | Open | Equal-target event-token, value-only revision, duplicate-phase, tie, and wrap tests |
-| MF-14 | — | Open | Inactive/equal-rounded edits emit no write or later override reset |
-| MF-15 | — | Open | Preview/live built-in routing parity tests |
-| MF-16 | — | Open | Provenance migration plus persistent/dismissible warning AX/screenshots |
-| MF-17 | — | Open | Invalid values never register plus recovery-warning lifecycle/AX/screenshots |
-| MF-18 | — | Open | Reversed-order duplicates activate none and show correct copy |
-| MF-19 | — | Open | Separate budgets; any failure requires provider-specific offload, UI/generation proof, and post-fix pass |
-| MF-20 | — | Open | Timeout/output-cap/recovery subprocess tests |
-| MF-21 | — | Open | 320×500 nonvisual count matrix plus 1/24-card window captures and reachability |
-| MF-22 | — | Open | AX/keyboard move actions and manual assistive-tech proof |
-| MF-23 | — | Open | Exact export, persistent warning, and explicit-resolution proof |
-| MF-24 | — | Open | Separate budgets; any failure requires path-specific fix, stale-result proof, and post-fix pass |
+| MF-11 | Codex | Implemented; backend/AX proof open | Requested preferences remain distinct from last backend-accepted values; failures key by the full connection/control token, unrelated success cannot clear them, only settled success publishes, one failure episode yields one announcement, and Retry is scoped in popup/detail. Journal tests and isolated light/dark detail fixtures pass; injected AppStore backend plus live VoiceOver proof remain open. |
+| MF-12 | Codex | Closed 2026-08-11 | Solar events retain ordered absolute instants, use the stored place civil date, then map onto the Mac clock. Longitude-179, Reykjavik wrap, Seattle/Tokyo boundary, place/output DST, normal, and polar fixtures pass. |
+| MF-13 | Codex | Closed 2026-08-11 | Planner state owns the concrete active event plus resolved-event revision; brightness/contrast equal-target boundaries, duplicate sunset phases, collapsed ties, cross-midnight wrap, and revision policy are covered. |
+| MF-14 | Codex | Closed 2026-08-11 | Preference mutation reports no-ops; target edits plan without invalidation, so inactive and equal-rounded fade edits stay quiet while changed current output emits once; equal-output timeline edits synchronize ownership silently. |
+| MF-15 | Codex | Closed 2026-08-11 | `SchedulePreviewTests` proves native-backlight built-ins stay untouched and software-only built-ins receive the same gamma route as live scheduling. |
+| MF-16 | Codex | Closed 2026-08-11 | Invalid coordinates atomically reset name/zone/pinning/dismissal and arm persisted recovery; valid selection/dismissal clears it; import summary and honest Location status remain visible; AX copy and light/dark fixtures verified. |
+| MF-17 | Codex | Closed 2026-08-11 | Current/legacy normalization and registrar boundary reject bare/out-of-range/unknown values while preserving Command+A; persistent warning dismissal/replacement paths, AX label, and light/dark fixtures verified. |
+| MF-18 | Codex | Closed 2026-08-11 | Reversed-order Carbon and media duplicates activate none; partner-aware internal copy differs from external conflicts; safe-mode internal/external fixtures visually verified. |
+| MF-19 | Codex | Measured; representative-device proof open | Gated release probe defines 25 ms/provider p95 budgets. Current host: CoreAudio 0.057 ms p95; forced external IORegistry walk 8.910 ms p95 (max 10.549 ms), so no offload is justified here. Repeat with a representative dock and display-audio device before closure. |
+| MF-20 | Codex | Closed 2026-08-11 | `BoundedProcessRunner` enforces a 2 s deadline, TERM/KILL escalation, an 8 KiB diagnostic tail, and deterministic pipe closure; sleep/noisy-child/recovery subprocess tests pass. |
+| MF-21 | Codex | Implemented; interaction proof open | Only the display-card region scrolls within a measured 320 pt cap/short-screen budget; header, Warmth, and footer stay fixed. Safe mocks extend to 24; 1/4/8/16/24 320×500 layout tests pass; window-ID captures verify a compact 1-card panel and the 24th card with header/footer still visible. Manual drag-autoscroll and AX-order traversal remain open. |
+| MF-22 | Codex | Implemented; manual assistive-tech proof open | Reorder grip is focusable, exposes position plus disabled boundary-aware Move Up/Down actions, accepts keyboard Up/Down, retains focus by stable card identity, announces the new position, and persists through the same pure one-step mutation (8 drag/reorder tests pass). VoiceOver, Switch Control, and Full Keyboard Access proof remains open. |
+| MF-23 | Codex | Closed 2026-08-11 | Typed load results preserve exact immutable incident bytes and ID across saves/relaunch; export stays pending, stale resolution is ignored, and only Keep Defaults or a successfully decoded import resolves it. General ▸ Backup warning/copy/actions and AX label were visually verified in isolated light/dark fixtures. |
+| MF-24 | Codex | Closed 2026-08-11 | Gated full-resource release probe defines an 8 ms/query p95 budget. Common/no-match/partial-ZIP searches measured 0.393/1.035/1.020 ms p95; exact ZIP, coordinate, direct nearest, and mismatch-nearest were ≤0.050 ms p95. No offload/index is justified, so stale-result machinery is not introduced. |

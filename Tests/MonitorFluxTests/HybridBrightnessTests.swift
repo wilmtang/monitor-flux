@@ -226,4 +226,48 @@ final class HybridBrightnessTests: XCTestCase {
         XCTAssertEqual(HybridBrightness.floorPercent(dimToBlack: false), floor)
         XCTAssertEqual(HybridBrightness.floorPercent(dimToBlack: true), 0)
     }
+
+    func testDisablingDimToBlackRestoresSafetyFloorWithoutLoweringBrighterValues() {
+        XCTAssertEqual(HybridBrightness.restoredSafeGamma(0), floor)
+        XCTAssertEqual(HybridBrightness.restoredSafeGamma(floor - 1), floor)
+        XCTAssertEqual(HybridBrightness.restoredSafeGamma(floor), floor)
+        XCTAssertEqual(HybridBrightness.restoredSafeGamma(80), 80)
+        XCTAssertEqual(HybridBrightness.restoredSafeGamma(130), 130)
+    }
+
+    func testScheduledTargetKeepsItsPositionWhenTheSafetyFloorIsRestored() {
+        let black = HybridBrightness.scheduledComponents(
+            target: 0,
+            mode: .automatic,
+            hasHardwareControl: true,
+            floor: 0
+        )
+        let safe = HybridBrightness.scheduledComponents(
+            target: 0,
+            mode: .automatic,
+            hasHardwareControl: true,
+            floor: floor
+        )
+        XCTAssertEqual(black.hardware, 0)
+        XCTAssertEqual(black.gamma, 0)
+        XCTAssertEqual(safe.hardware, 0)
+        XCTAssertEqual(safe.gamma, floor)
+        XCTAssertEqual(
+            HybridBrightness.unified(
+                HybridBrightness.Components(hardware: safe.hardware!, gamma: safe.gamma!),
+                floor: floor
+            ),
+            0
+        )
+
+        let softwareOnly = HybridBrightness.scheduledComponents(
+            target: 0,
+            mode: .software,
+            hasHardwareControl: true,
+            floor: floor
+        )
+        XCTAssertNil(softwareOnly.hardware)
+        XCTAssertEqual(softwareOnly.gamma, floor)
+        XCTAssertEqual(HybridBrightness.softwareOnlyFraction(gamma: softwareOnly.gamma!, floor: floor), 0)
+    }
 }

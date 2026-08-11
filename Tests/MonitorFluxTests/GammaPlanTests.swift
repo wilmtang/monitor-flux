@@ -72,8 +72,6 @@ final class GammaPlanTests: XCTestCase {
 
         XCTAssertEqual(adjustment?.temperature, 3400)
         XCTAssertEqual(adjustment?.brightnessPercent, 80)
-        // Software contrast was removed — the plan always emits a neutral contrast.
-        XCTAssertEqual(adjustment?.contrastPercent, 100)
     }
 
     func testVirtualDisplayExcludedFromGammaPlan() {

@@ -121,7 +121,9 @@ enum ColorSchedule {
             latitude: latitude,
             longitude: longitude,
             date: date,
-            timeZone: calendar.timeZone
+            locationTimeZone: TimeZone(identifier: preferences.locationTimeZoneID)
+                ?? calendar.timeZone,
+            outputTimeZone: calendar.timeZone
         )
         let solar = solarResolved(
             wakeMinutes: preferences.coolStartMinutes,

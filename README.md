@@ -142,7 +142,10 @@ mean different things depending on the display:
 |---|---|---|
 | **External monitor (DDC)** | the monitor's **minimum** brightness — dim but still **lit**, not black | the monitor's max for its current **SDR** picture mode — **not** its HDR/peak capability |
 | **Built-in, real backlight** | the dimmest backlight (still lit) | the panel's **true** maximum |
-| **Built-in, software dimming** (gamma, when no backlight API) | a software-darkened, near-black image | **neutral — no change**; it can't exceed the backlight (the slider even allows up to 150%, a clipped fake-boost) |
+| **Built-in, software dimming** (gamma, when no backlight API) | a software-darkened, near-black image | **neutral — no change**; it can't exceed the backlight |
+
+(Advanced ▸ **Software brightness** is a separate raw slider that does go to 150% — a clipped
+fake-boost for a dim panel. The everyday Brightness slider above is always 0–100%.)
 
 For an external monitor the slider sends DDC/CI VCP code `0x10` ("luminance") straight to
 the panel — the exact control the monitor's own brightness buttons use. So:
@@ -197,16 +200,20 @@ for warmth.
   contrast and warmth (which macOS has no bezel for) use a matching custom panel.
 - The **Schedule** screen is modeled after f.lux preferences: three phase temperatures
   (Daytime / Sunset / Bedtime), a phase selector, a draggable three-handle schedule curve,
-  **wake / sunset / bedtime** time steppers, and a **Set times / Follow sunset** source. In
-  **Follow sunset** mode the sunset time comes from your location and the curve, dots, and
-  steppers show that computed sunset — but **wake and bedtime stay the times you set** (f.lux
-  does the same: only sunset follows the sun, so the screen doesn't jump to daytime at the
-  ~5 AM summer sunrise). A **"now" marker** rides the curve at the current time. **Drag it to
-  preview** how the screen will look at any time of day — the warmth *and* any scheduled
-  brightness/contrast — and it adopts the **Automatic** schedule if you weren't already on it.
-  The preview is always temporary: it resets when you leave or reload the Schedule screen,
-  switch away from the window, or change the mode. In-app ⓘ tooltips are short summaries; the
-  deeper explanations live here in the README.
+  **wake / sunset / bedtime** time steppers, and a **Set times / Follow sunset** source.
+  **Follow sunset** copies f.lux's model, so **wake time is the only clock you set**: daytime
+  begins at your location's real **sunrise**, the sunset phase at the real **sunset**, and
+  bedtime is derived as a fixed lead before wake (**Bedtime starts**, default 9 h — about
+  8 hours of sleep plus an hour to wind down). The sunset and bedtime steppers are therefore
+  read-only in this mode; they show what the sun and your wake time work out to. A **Mornings**
+  setting covers waking before sunrise: *At sunrise* (f.lux's behavior, the default) holds the
+  sunset warmth until the sun is really up, while *At wake time* goes full daytime as soon as you
+  wake. Switch to **Set times** to hand-set all three. A **"now" marker** rides the curve at the
+  current time. **Drag it to preview** how the screen will look at any time of day — the warmth
+  *and* any scheduled brightness/contrast — and it adopts the **Automatic** schedule if you
+  weren't already on it. The preview is always temporary: it resets when you leave or reload the
+  Schedule screen, switch away from the window, or turn warmth off the schedule. In-app ⓘ
+  tooltips are short summaries; the deeper explanations live here in the README.
 - Each **Display** screen keeps the monitor's everyday controls — brightness and contrast
   (DDC), or the built-in backlight — on the main pane, with warmth enablement on top. **Show
   Advanced Settings** reveals software gamma dimming, the day/night brightness & contrast

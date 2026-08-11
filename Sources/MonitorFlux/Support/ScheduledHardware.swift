@@ -26,7 +26,7 @@ enum ScheduledHardware {
         var preferences: DisplayPreferences
     }
 
-    enum Control: Equatable {
+    enum Control: Hashable, Sendable {
         case brightness
         case contrast
     }
@@ -39,17 +39,35 @@ enum ScheduledHardware {
         var target: Int
     }
 
+    /// Identifies the concrete schedule event currently in force. `phase` alone is not enough:
+    /// Follow-sunset can contain two sunset events (the evening anchor and a pre-dawn bridge).
+    /// The full resolved event list is the timeline revision; display target edits deliberately
+    /// do not participate, so changing an inactive value cannot manufacture a phase boundary.
+    struct EventToken: Equatable {
+        var activeEvent: ResolvedSchedule.Event?
+        var timelineEvents: [ResolvedSchedule.Event]
+    }
+
+    struct TrackedTarget: Equatable {
+        var target: Int
+        var eventToken: EventToken
+    }
+
+    enum TimelineRevisionPolicy {
+        /// A timer-observed event/revision change is an ownership boundary and resets a manual
+        /// override even if the adjacent numeric targets happen to be equal.
+        case emit
+        /// A user just edited the timeline. If its current numeric output is unchanged, adopt the
+        /// new token silently so the next timer tick does not cancel the manual override.
+        case synchronizeWhenTargetUnchanged
+    }
+
     /// The last-planned targets per display. Kept by the caller across ticks; clearing an
     /// entry forces the next plan to re-emit that display's write (used when the user edits
     /// a schedule target, or after a preview drove the hardware elsewhere).
     struct State: Equatable {
-        var brightness: [CGDirectDisplayID: Int] = [:]
-        var contrast: [CGDirectDisplayID: Int] = [:]
-
-        mutating func clear(_ id: CGDirectDisplayID) {
-            brightness[id] = nil
-            contrast[id] = nil
-        }
+        var brightness: [CGDirectDisplayID: TrackedTarget] = [:]
+        var contrast: [CGDirectDisplayID: TrackedTarget] = [:]
 
         mutating func clear(displayID: CGDirectDisplayID, control: Control) {
             switch control {
@@ -60,9 +78,15 @@ enum ScheduledHardware {
             }
         }
 
-        mutating func retainOnly(_ live: Set<CGDirectDisplayID>) {
-            brightness = brightness.filter { live.contains($0.key) }
-            contrast = contrast.filter { live.contains($0.key) }
+        /// Forget every previously planned target. A display refresh/wake invalidates the
+        /// assumption that the monitor still holds our last DDC values even when its display ID
+        /// and the numeric schedule target are unchanged. This is also what keeps the map from
+        /// growing over a long uptime: every refresh empties it, so a monitor that comes and goes
+        /// leaves nothing behind (there is deliberately no separate `retainOnly` prune — it could
+        /// only ever run on an already-empty map).
+        mutating func clearAll() {
+            brightness.removeAll(keepingCapacity: true)
+            contrast.removeAll(keepingCapacity: true)
         }
     }
 
@@ -78,10 +102,12 @@ enum ScheduledHardware {
         displays: [DisplayContext],
         schedule: ResolvedSchedule,
         minuteOfDay: Int,
-        state: State
+        state: State,
+        timelineRevisionPolicy: TimelineRevisionPolicy = .emit
     ) -> (writes: [Write], state: State) {
         var state = state
         var writes: [Write] = []
+        let eventToken = eventToken(schedule: schedule, minuteOfDay: minuteOfDay)
 
         for display in displays {
             let displayPreferences = display.preferences
@@ -95,10 +121,15 @@ enum ScheduledHardware {
                     schedule: schedule,
                     minuteOfDay: minuteOfDay
                 )
-                if state.brightness[display.id] != target {
-                    state.brightness[display.id] = target
+                let tracked = TrackedTarget(target: target, eventToken: eventToken)
+                if shouldEmit(
+                    previous: state.brightness[display.id],
+                    next: tracked,
+                    timelineRevisionPolicy: timelineRevisionPolicy
+                ) {
                     writes.append(Write(displayID: display.id, control: .brightness, target: target))
                 }
+                state.brightness[display.id] = tracked
             } else {
                 state.brightness[display.id] = nil
             }
@@ -111,15 +142,53 @@ enum ScheduledHardware {
                     schedule: schedule,
                     minuteOfDay: minuteOfDay
                 )
-                if state.contrast[display.id] != target {
-                    state.contrast[display.id] = target
+                let tracked = TrackedTarget(target: target, eventToken: eventToken)
+                if shouldEmit(
+                    previous: state.contrast[display.id],
+                    next: tracked,
+                    timelineRevisionPolicy: timelineRevisionPolicy
+                ) {
                     writes.append(Write(displayID: display.id, control: .contrast, target: target))
                 }
+                state.contrast[display.id] = tracked
             } else {
                 state.contrast[display.id] = nil
             }
         }
 
         return (writes, state)
+    }
+
+    private static func eventToken(schedule: ResolvedSchedule, minuteOfDay: Int) -> EventToken {
+        let minute = ((minuteOfDay % 1440) + 1440) % 1440
+        let activeEvent = schedule.events.min { lhs, rhs in
+            minutesSince(lhs.minute, at: minute) < minutesSince(rhs.minute, at: minute)
+        }
+        return EventToken(activeEvent: activeEvent, timelineEvents: schedule.events)
+    }
+
+    private static func minutesSince(_ eventMinute: Int, at minute: Int) -> Int {
+        (minute - eventMinute + 1440) % 1440
+    }
+
+    private static func shouldEmit(
+        previous: TrackedTarget?,
+        next: TrackedTarget,
+        timelineRevisionPolicy: TimelineRevisionPolicy
+    ) -> Bool {
+        guard let previous else {
+            return true
+        }
+        guard previous.target == next.target else {
+            return true
+        }
+        guard previous.eventToken != next.eventToken else {
+            return false
+        }
+        if timelineRevisionPolicy == .synchronizeWhenTargetUnchanged,
+           previous.eventToken.timelineEvents != next.eventToken.timelineEvents {
+            return false
+        }
+        return true
     }
 }

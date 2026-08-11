@@ -14,6 +14,7 @@ final class SchedulePreviewTests: XCTestCase {
         id: CGDirectDisplayID = 2,
         isBuiltIn: Bool = false,
         isVirtual: Bool = false,
+        hasControllableBacklight: Bool = false,
         hasHardwareControl: Bool = true,
         dimmingMode: DimmingMode = .automatic,
         softwareFloor: Int = HybridBrightness.defaultFloorPercent
@@ -23,6 +24,7 @@ final class SchedulePreviewTests: XCTestCase {
             id: id,
             isBuiltIn: isBuiltIn,
             isVirtual: isVirtual,
+            hasControllableBacklight: hasControllableBacklight,
             hasHardwareControl: hasHardwareControl,
             dimmingMode: dimmingMode,
             softwareFloor: softwareFloor
@@ -151,16 +153,46 @@ final class SchedulePreviewTests: XCTestCase {
         XCTAssertEqual(plan.previewPreferences.displayPreferences["ext"]?.gammaBrightness, 100)
     }
 
-    func testBuiltInIsLeftOutEntirely() {
+    func testBacklightControllableBuiltInIsLeftOutEntirely() {
         let preferences = preferencesWithScheduledDisplay(key: "builtin")
         let plan = SchedulePreview.plan(
             preferences: preferences,
             schedule: .setTimes(preferences),
-            displays: [context(key: "builtin", id: 1, isBuiltIn: true, hasHardwareControl: false)],
+            displays: [context(
+                key: "builtin",
+                id: 1,
+                isBuiltIn: true,
+                hasControllableBacklight: true,
+                hasHardwareControl: false
+            )],
             minuteOfDay: lateNight
         )
         XCTAssertTrue(plan.hardwareWrites.isEmpty)
         XCTAssertEqual(plan.previewPreferences.displayPreferences["builtin"]?.gammaBrightness, 100)
+    }
+
+    func testSoftwareOnlyBuiltInPreviewsThroughGammaLikeLiveSchedule() {
+        var preferences = preferencesWithScheduledDisplay(key: "builtin")
+        preferences.displayPreferences["builtin"]?.nightBrightness = 10
+        let plan = SchedulePreview.plan(
+            preferences: preferences,
+            schedule: .setTimes(preferences),
+            displays: [context(
+                key: "builtin",
+                id: 1,
+                isBuiltIn: true,
+                hasControllableBacklight: false,
+                hasHardwareControl: false,
+                dimmingMode: .software
+            )],
+            minuteOfDay: lateNight
+        )
+
+        XCTAssertTrue(plan.hardwareWrites.isEmpty)
+        XCTAssertEqual(
+            plan.previewPreferences.displayPreferences["builtin"]?.gammaBrightness,
+            HybridBrightness.softwareOnlyGamma(fraction: 0.1)
+        )
     }
 
     func testScheduledContrastEmitsContrastWrite() {
@@ -185,6 +217,30 @@ final class SchedulePreviewTests: XCTestCase {
             minuteOfDay: noon
         )
         XCTAssertTrue(plan.hardwareWrites.isEmpty)
+    }
+
+    // MARK: - Preview lifecycle
+
+    func testLeavingTheClockScheduleEndsThePreview() {
+        // The preview is of the warmth schedule, so dropping out of it has nothing left to show.
+        XCTAssertTrue(SchedulePreview.endsPreview(previousMode: .clock, newMode: .off))
+        XCTAssertTrue(SchedulePreview.endsPreview(previousMode: .clock, newMode: .manual))
+    }
+
+    func testEditingWhileOffOrFixedKeepsTheHardwareChartPreview() {
+        // The regression this guards: hardware charts scrub with `adoptClockMode: false`, so a
+        // preview runs while warmth is Off/Fixed. A state test (`newMode != .clock`) would fire on
+        // every unrelated preference write and cancel the preview mid-tune.
+        XCTAssertFalse(SchedulePreview.endsPreview(previousMode: .off, newMode: .off))
+        XCTAssertFalse(SchedulePreview.endsPreview(previousMode: .manual, newMode: .manual))
+        XCTAssertFalse(SchedulePreview.endsPreview(previousMode: .off, newMode: .manual))
+    }
+
+    func testStayingOnOrAdoptingTheClockScheduleKeepsThePreview() {
+        XCTAssertFalse(SchedulePreview.endsPreview(previousMode: .clock, newMode: .clock))
+        // Scrubbing the warmth curve from Off adopts Automatic — that must not cancel itself.
+        XCTAssertFalse(SchedulePreview.endsPreview(previousMode: .off, newMode: .clock))
+        XCTAssertFalse(SchedulePreview.endsPreview(previousMode: .manual, newMode: .clock))
     }
 
     func testUnscheduledDisplayContributesNothing() {

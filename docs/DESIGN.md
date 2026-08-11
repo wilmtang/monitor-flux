@@ -10,13 +10,21 @@ implementation plans live in git history; this is the distilled, current-state v
 These hold across every feature below. Breaking one is a bug, not a trade-off.
 
 - **Single gamma writer.** All color-table writes go through `GammaPlan` →
-  `GammaTemperatureService` (and DDC through the `DDCWriteScheduler` throttle). The gamma table
+  `GammaTemperatureService` (and DDC through the `DDCWriteScheduler` executor). The gamma table
   is a shared, system-wide resource; two writers fight (that's why only one of MonitorFlux /
-  Night Shift / f.lux should drive it). The quit-path restore is gated on "this session
-  actually wrote gamma" (`didStartSession`) so running as a pure DDC controller never stomps
+  Night Shift / f.lux should drive it). Captured baselines are owned by stable physical identity
+  plus the active ICC-profile fingerprint, never recyclable `CGDirectDisplayID` alone. The quit
+  restore is gated on a successful adjustment/baseline journal, so a pure DDC session never stomps
   another color app's tables. Restoring ends that session, so turning Warmth Off and later
   quitting cannot reset tables another gamma app wrote in the meantime; re-enabling starts a
   fresh clean-baseline session.
+- **Display reconfiguration is a write barrier.** The first wake/reconfiguration callback enters
+  a settling generation immediately. DDC routes invalidate, automatic and direct gamma/DDC/
+  backlight/shade gateways stop, and an already-entered DDC call must quiesce before the settled
+  reconcile becomes authoritative. Every DDC key contains generation, routing/effective ID,
+  persistent live key, and control. The executor is globally serial, retains only the latest
+  pending value per key, gives unrelated keys fair turns, and enforces the 45 ms per-key start
+  interval; stale completions never update accepted/failure state.
 - **Never fully black from the everyday controls.** The unified Brightness slider and the bare
   media keys bottom out at a readable floor (gamma 15%, AirPlay shade 85% cap). Full black is
   only reachable via the per-display Advanced **Allow dimming to black** opt-in.
@@ -96,7 +104,17 @@ the three read as one system:
   scrubbing a brightness/contrast timeline previews the screen but must **not** flip Warmth from
   Off/Fixed into Automatic (only the warmth marker adopts clock mode — editing warmth means you
   want the warmth schedule). The preview is temporary; the display pane clears it on
-  appear/disappear, same contract as the Schedule pane.
+  appear/disappear, same contract as the Schedule pane. A connection-scoped
+  `HardwarePreviewJournal` captures each current live target once; Reset/focus loss restores that
+  journal rather than reconstructing from later preferences. Schedule enable/disable and brightness
+  route/floor changes end the transaction first, while target/timeline edits rebase only a changed
+  current live output and keep the held preview. The display pane exposes the same single
+  **Previewing … / Reset** state as the Schedule pane. Because such a preview legitimately runs
+  while warmth is Off/Fixed, the "warmth left the schedule, so drop the preview" rule is a
+  **transition** test (`SchedulePreview.endsPreview(previousMode:newMode:)`), not a
+  `colorMode != .clock` state test — the state form was permanently true for these previews and
+  cancelled them on the next unrelated preference write (e.g. dragging the Night brightness
+  slider directly under the chart being previewed).
 - **Popup slider re-levels the active phase.** When a display's brightness (resp. contrast)
   schedule is on, dragging its **popup** slider edits the *currently active phase's* target
   (`dayBrightness`/`sunsetBrightness`/`nightBrightness`, a unified position; the contrast trio, a
@@ -113,6 +131,15 @@ The planner records a target before its asynchronous DDC write finishes. If that
 the store clears only the failed control's recorded target so the next minute tick retries it;
 successful sibling controls remain suppressed. There is deliberately no immediate retry loop,
 which would flood a disconnected or failing I²C bus.
+
+**Every re-apply is per-control** (`AppStore.reapplySchedule(for:control:)`). Brightness and
+contrast are independent channels, and the callers — a chart handle, a target slider, the popup
+thumb, a dimming-route change — all sit on drag paths, so clearing both controls' tracking would
+push a redundant contrast write down the I²C bus on every throttled tick of a brightness drag.
+The one place tracking is cleared wholesale is `refreshDisplays` (`State.clearAll`): a wake or
+reconnect can reset a monitor while keeping its `CGDirectDisplayID`, so every target has to be
+re-sent even when the number hasn't moved. That also doubles as the map's only prune — it is
+emptied on every display change, so disconnected displays leave nothing behind.
 
 ### Follow sunset (the f.lux model)
 

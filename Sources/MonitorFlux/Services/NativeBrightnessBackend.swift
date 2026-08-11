@@ -32,7 +32,13 @@ private let dsCanChangeBrightness = displayServicesSymbol("DisplayServicesCanCha
 /// Reads and writes a display's real backlight (0...1) via DisplayServices. Returns
 /// `false`/`nil` gracefully when the API is unavailable or the display has no
 /// adjustable backlight (e.g. most external monitors, which use DDC instead).
-struct NativeBrightnessBackend: Sendable {
+protocol NativeBrightnessControlling: Sendable {
+    func canControl(_ display: CGDirectDisplayID) -> Bool
+    func brightness(of display: CGDirectDisplayID) -> Float?
+    func setBrightness(_ value: Float, for display: CGDirectDisplayID) -> Bool
+}
+
+struct NativeBrightnessBackend: NativeBrightnessControlling {
     func canControl(_ display: CGDirectDisplayID) -> Bool {
         dsCanChangeBrightness?(display) ?? false
     }
@@ -51,5 +57,26 @@ struct NativeBrightnessBackend: Sendable {
             return false
         }
         return setter(display, value.clamped(to: 0...1)) == 0
+    }
+}
+
+enum NativeBrightnessWrite {
+    enum Outcome: Equatable {
+        case accepted(Double)
+        case rejected(observed: Double?)
+    }
+
+    /// A successful setter acknowledges the request; it does not claim physical readback. A
+    /// rejected setter gets one re-read and never promotes the failed request into observed state.
+    static func perform(
+        requested: Double,
+        displayID: CGDirectDisplayID,
+        backend: any NativeBrightnessControlling
+    ) -> Outcome {
+        let clamped = requested.clamped(to: 0...1)
+        guard backend.setBrightness(Float(clamped), for: displayID) else {
+            return .rejected(observed: backend.brightness(of: displayID).map(Double.init))
+        }
+        return .accepted(clamped)
     }
 }

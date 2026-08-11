@@ -5,33 +5,76 @@
 import Foundation
 
 enum PreferencesStore {
-    private static let key = "MonitorFlux.preferences.v1"
-    /// Where an undecodable blob is stashed so a save can't overwrite it (see `load`).
-    private static let corruptKey = "MonitorFlux.preferences.v1.corrupt"
+    static let preferencesKey = "MonitorFlux.preferences.v1"
+    private static let currentCorruptIDKey = "MonitorFlux.preferences.v1.corrupt.current"
+    private static let corruptKeyPrefix = "MonitorFlux.preferences.v1.corrupt."
 
-    static func load() -> AppPreferences {
-        guard let data = UserDefaults.standard.data(forKey: key) else {
-            return .defaults
+    struct CorruptRecovery: Equatable, Sendable {
+        let identifier: String
+        let data: Data
+    }
+
+    enum LoadResult: Equatable {
+        case loaded(AppPreferences)
+        case missing
+        case recoveredFromCorrupt(AppPreferences, CorruptRecovery)
+
+        var preferences: AppPreferences {
+            switch self {
+            case .loaded(let preferences), .recoveredFromCorrupt(let preferences, _):
+                preferences
+            case .missing:
+                .defaults
+            }
         }
 
-        do {
-            return try JSONDecoder().decode(AppPreferences.self, from: data).normalized()
-        } catch {
-            // Don't silently factory-reset: the next save would overwrite the original for good.
-            // Stash the undecodable blob under a side key and log, so the user's settings can be
-            // recovered (or the decode bug diagnosed) from a bug report.
-            UserDefaults.standard.set(data, forKey: corruptKey)
-            AppLog.prefs.error(
-                "Preferences failed to decode; backed up under \(corruptKey, privacy: .public): \(error.localizedDescription, privacy: .public)"
-            )
-            return .defaults
+        var corruptRecovery: CorruptRecovery? {
+            guard case .recoveredFromCorrupt(_, let recovery) = self else {
+                return nil
+            }
+            return recovery
         }
     }
 
-    static func save(_ preferences: AppPreferences) {
+    static func load(defaults: UserDefaults = .standard) -> LoadResult {
+        let pendingRecovery = pendingCorruptRecovery(defaults: defaults)
+        guard let data = defaults.data(forKey: preferencesKey) else {
+            if let pendingRecovery {
+                return .recoveredFromCorrupt(.defaults, pendingRecovery)
+            }
+            return .missing
+        }
+
+        do {
+            let preferences = try JSONDecoder().decode(AppPreferences.self, from: data).normalized()
+            if let pendingRecovery {
+                return .recoveredFromCorrupt(preferences, pendingRecovery)
+            }
+            return .loaded(preferences)
+        } catch {
+            // Preserve each distinct incident under its own immutable identifier. A normal save
+            // may replace the primary key with defaults, but the pending pointer keeps this exact
+            // evidence visible across relaunches until the user explicitly resolves it.
+            let recovery: CorruptRecovery
+            if let pendingRecovery, pendingRecovery.data == data {
+                recovery = pendingRecovery
+            } else {
+                let identifier = UUID().uuidString.lowercased()
+                defaults.set(data, forKey: corruptKeyPrefix + identifier)
+                defaults.set(identifier, forKey: currentCorruptIDKey)
+                recovery = CorruptRecovery(identifier: identifier, data: data)
+            }
+            AppLog.prefs.error(
+                "Preferences failed to decode; preserved recovery \(recovery.identifier, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            return .recoveredFromCorrupt(.defaults, recovery)
+        }
+    }
+
+    static func save(_ preferences: AppPreferences, defaults: UserDefaults = .standard) {
         do {
             let data = try exportData(preferences)
-            UserDefaults.standard.set(data, forKey: key)
+            defaults.set(data, forKey: preferencesKey)
         } catch {
             assertionFailure("Failed to encode preferences: \(error)")
         }
@@ -45,5 +88,37 @@ enum PreferencesStore {
 
     static func importData(_ data: Data) throws -> AppPreferences {
         try JSONDecoder().decode(AppPreferences.self, from: data).normalized()
+    }
+
+    static func importData(
+        _ data: Data,
+        resolvingCorruptRecovery identifier: String?,
+        defaults: UserDefaults = .standard
+    ) throws -> AppPreferences {
+        let preferences = try importData(data)
+        if let identifier {
+            resolveCorruptRecovery(identifier: identifier, defaults: defaults)
+        }
+        return preferences
+    }
+
+    static func resolveCorruptRecovery(
+        identifier: String,
+        defaults: UserDefaults = .standard
+    ) {
+        guard defaults.string(forKey: currentCorruptIDKey) == identifier else {
+            return
+        }
+        defaults.removeObject(forKey: currentCorruptIDKey)
+        defaults.removeObject(forKey: corruptKeyPrefix + identifier)
+    }
+
+    private static func pendingCorruptRecovery(defaults: UserDefaults) -> CorruptRecovery? {
+        guard let identifier = defaults.string(forKey: currentCorruptIDKey),
+              let data = defaults.data(forKey: corruptKeyPrefix + identifier)
+        else {
+            return nil
+        }
+        return CorruptRecovery(identifier: identifier, data: data)
     }
 }

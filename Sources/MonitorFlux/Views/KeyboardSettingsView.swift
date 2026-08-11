@@ -15,6 +15,9 @@ struct KeyboardSettingsView: View {
                 if !store.accessibilityTrusted {
                     accessibilityWarning
                 }
+                if !store.preferences.unsafeShortcutRecoveryActions.isEmpty {
+                    unsafeShortcutWarning
+                }
                 Toggle("Use media-key shortcuts", isOn: Binding {
                     store.preferences.keyboardControlEnabled
                 } set: { isOn in
@@ -60,7 +63,7 @@ struct KeyboardSettingsView: View {
                             icon: action.icon,
                             suggestedShortcut: action.suggestedKeyboardShortcut,
                             mediaShortcut: action.mediaShortcut,
-                            hasConflict: store.hotkeyConflicts.contains(action),
+                            conflictMessage: store.hotkeyConflictMessages[action],
                             shortcut: Binding {
                                 store.hotkey(for: action)
                             } set: { newValue in
@@ -103,6 +106,18 @@ struct KeyboardSettingsView: View {
                 }
             }
         }
+    }
+
+    private var unsafeShortcutWarning: some View {
+        WarningCard(
+            title: "Unsafe shortcut disabled",
+            message: "An unsafe shortcut was disabled. Choose a shortcut with a modifier.",
+            onClose: { store.dismissUnsafeShortcutRecovery() },
+            closeHelp: "Dismiss unsafe shortcut warning"
+        ) {
+            EmptyView()
+        }
+        .accessibilityLabel("Unsafe shortcut disabled. An unsafe shortcut was disabled. Choose a shortcut with a modifier.")
     }
 
     private var mediaBindingWarning: some View {

@@ -37,6 +37,12 @@ enum HybridBrightness {
         dimToBlack ? 0 : defaultFloorPercent
     }
 
+    /// Enforce the normal safety floor when the user turns off the explicit dim-to-black opt-in.
+    /// Values above the floor—including Advanced brightness boosts—are preserved exactly.
+    static func restoredSafeGamma(_ gamma: Int) -> Int {
+        max(gamma, defaultFloorPercent)
+    }
+
     // MARK: Unified scale ↔ components
 
     /// The canonical components for a unified position: hardware zone = (hardware 0…100,

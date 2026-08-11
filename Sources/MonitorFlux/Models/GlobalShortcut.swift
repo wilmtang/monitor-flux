@@ -7,9 +7,19 @@ import Foundation
 
 /// A user-assigned global keyboard shortcut: a virtual key code plus Carbon modifier flags
 /// (`cmdKey`, `optionKey`, `controlKey`, `shiftKey`), as `RegisterEventHotKey` wants them.
-struct GlobalShortcut: Codable, Equatable, Sendable {
+struct GlobalShortcut: Codable, Equatable, Hashable, Sendable {
     var keyCode: UInt32
     var carbonModifiers: UInt32
+
+    private static let allowedModifiers = UInt32(cmdKey | optionKey | controlKey | shiftKey)
+
+    /// Carbon virtual key codes are one-byte hardware positions. Require at least one supported
+    /// modifier so an imported bare key can never turn ordinary typing into a global action.
+    var isSafeForGlobalRegistration: Bool {
+        keyCode <= 127
+            && carbonModifiers != 0
+            && carbonModifiers & ~Self.allowedModifiers == 0
+    }
 
     /// A glyph string like "⌘⌥B" for display. Best-effort key naming; falls back to the code.
     var displayString: String {
@@ -75,6 +85,10 @@ struct MediaKeyShortcut: Codable, Hashable, Sendable {
     /// ⌥ variants are how fine adjustments ride the same media keys (⌥ + a bound combo =
     /// small step). An ⌥ combo that isn't bound still passes through to macOS.
     var option = false
+
+    var isSupported: Bool {
+        MediaKey.managed.contains(keyCode)
+    }
 
     var displayTokens: [String] {
         var tokens: [String] = []
@@ -152,6 +166,14 @@ enum ShortcutBinding: Codable, Equatable, Sendable {
     var isDisabled: Bool {
         if case .disabled = self { return true }
         return false
+    }
+
+    var isSafe: Bool {
+        switch self {
+        case .disabled: true
+        case .keyboard(let shortcut): shortcut.isSafeForGlobalRegistration
+        case .media(let shortcut): shortcut.isSupported
+        }
     }
 
     /// Display tokens for rendering as key-caps, delegating to the wrapped variant.

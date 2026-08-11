@@ -2,65 +2,218 @@
 // Copyright (C) 2026 wilmtang. Part of MonitorFlux, free software under the GNU
 // Affero General Public License v3.0 or later. See LICENSE. No warranty.
 
+import CoreGraphics
 import Foundation
 
-/// Per-control throttle for live DDC slider writes, extracted from `AppStore` so the timing
-/// behavior is unit-testable. Throttling (rather than a trailing-only debounce) lets the
-/// monitor track the slider live instead of only jumping once the user lets go — the
-/// behaviour that made MonitorControl feel smoother. Keys are per display *and* control
-/// ("<displayID>.b"), so one control's drag never delays another's.
+/// A DDC route is valid only for one settled topology generation and one concrete physical
+/// display. Numeric display IDs are recyclable, and serial-less identical monitors receive
+/// distinct live `persistentKey` suffixes, so all four fields participate in identity.
+struct DDCConnectionToken: Hashable, Sendable {
+    var generation: Int
+    var routingID: CGDirectDisplayID
+    var effectiveID: CGDirectDisplayID
+    var persistentKey: String
+}
+
+struct DDCWriteKey: Hashable, Sendable {
+    var connection: DDCConnectionToken
+    var control: String
+}
+
+/// Completion-aware, globally serialized DDC executor. Each key owns at most one latest pending
+/// command while a backend call is active. This bounds drag backlog, preserves the leading write
+/// and final trailing value, and lets unrelated controls take fair turns without inheriting one
+/// another's 45 ms throttle window.
 @MainActor
 final class DDCWriteScheduler {
-    /// How often a held drag is allowed to push a DDC write.
-    private let interval: TimeInterval
-    /// Trailing (coalesced) writes per control, and the last time each one actually wrote.
-    private var workItems: [String: DispatchWorkItem] = [:]
-    private var lastWrite: [String: DispatchTime] = [:]
-
-    init(interval: TimeInterval = 0.045) {
-        self.interval = interval
+    enum Outcome: Sendable {
+        case succeeded
+        case failed(String)
     }
 
-    /// Run `apply` now if the control's throttle window has passed (leading edge), else
-    /// coalesce it into one trailing write when the window elapses — so a drag still settles
-    /// on exactly where the user left it. A newer call supersedes any pending trailing write.
-    func schedule(key: String, _ apply: @escaping () -> Void) {
+    typealias Operation = @Sendable () throws -> Void
+    typealias Completion = @MainActor (Outcome) -> Void
+
+    private struct Command {
+        var key: DDCWriteKey
+        var operation: Operation
+        var completion: Completion
+    }
+
+    /// Shared with the worker queue. Invalidating connections is synchronous, so a command held
+    /// in the queue but not yet at backend entry is dropped before it can touch hardware.
+    private final class Validity: @unchecked Sendable {
+        private let lock = NSLock()
+        private var connections: Set<DDCConnectionToken> = []
+
+        func replace(with next: Set<DDCConnectionToken>) {
+            lock.lock()
+            connections = next
+            lock.unlock()
+        }
+
+        func contains(_ token: DDCConnectionToken) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return connections.contains(token)
+        }
+    }
+
+    private final class WorkBox: @unchecked Sendable {
+        let command: Command
+        init(_ command: Command) { self.command = command }
+    }
+
+    private let interval: TimeInterval
+    private let worker: DispatchQueue
+    private let validity = Validity()
+    private var pending: [DDCWriteKey: Command] = [:]
+    private var fairKeys: [DDCWriteKey] = []
+    private var active: Command?
+    private var lastStart: [DDCWriteKey: DispatchTime] = [:]
+    private var wakeItem: DispatchWorkItem?
+    private var idleCallbacks: [@MainActor () -> Void] = []
+
+    init(
+        interval: TimeInterval = 0.045,
+        worker: DispatchQueue = DispatchQueue(label: "app.monitorflux.ddc", qos: .userInitiated)
+    ) {
+        self.interval = interval
+        self.worker = worker
+    }
+
+    var pendingCount: Int { pending.count }
+    var hasActiveCommand: Bool { active != nil }
+
+    func whenIdle(_ callback: @escaping @MainActor () -> Void) {
+        if active == nil, pending.isEmpty {
+            callback()
+        } else {
+            idleCallbacks.append(callback)
+        }
+    }
+
+    /// Atomically replace the routes allowed to enter the backend. Pending commands for older
+    /// routes are removed. An already-entered backend call cannot be canceled, but its completion
+    /// is ignored and the serial worker prevents a newer generation from overlapping it.
+    func replaceValidConnections(_ connections: Set<DDCConnectionToken>) {
+        validity.replace(with: connections)
+        pending = pending.filter { connections.contains($0.key.connection) }
+        fairKeys.removeAll { pending[$0] == nil }
+        lastStart = lastStart.filter { connections.contains($0.key.connection) }
+        reschedulePump()
+    }
+
+    /// Submit the latest desired command for a connection/control. The first value starts on the
+    /// leading edge; while it is active or throttled, newer values replace one pending slot.
+    func schedule(
+        key: DDCWriteKey,
+        operation: @escaping Operation,
+        completion: @escaping Completion
+    ) {
+        guard validity.contains(key.connection) else {
+            return
+        }
+        if pending[key] == nil {
+            fairKeys.append(key)
+        }
+        pending[key] = Command(key: key, operation: operation, completion: completion)
+        pump()
+    }
+
+    private func reschedulePump() {
+        wakeItem?.cancel()
+        wakeItem = nil
+        pump()
+    }
+
+    private func pump() {
+        guard active == nil, !fairKeys.isEmpty else {
+            return
+        }
+        wakeItem?.cancel()
+        wakeItem = nil
+
         let now = DispatchTime.now()
-        let elapsed = lastWrite[key].map {
-            Double(now.uptimeNanoseconds &- $0.uptimeNanoseconds) / 1_000_000_000
-        } ?? .infinity
+        var selectedIndex: Int?
+        var shortestDelay = TimeInterval.infinity
+        for (index, key) in fairKeys.enumerated() {
+            guard pending[key] != nil else { continue }
+            let elapsed = lastStart[key].map {
+                Double(now.uptimeNanoseconds &- $0.uptimeNanoseconds) / 1_000_000_000
+            } ?? .infinity
+            if elapsed >= interval {
+                selectedIndex = index
+                break
+            }
+            shortestDelay = min(shortestDelay, interval - elapsed)
+        }
 
-        // A newer value supersedes any still-pending trailing write for this control.
-        workItems[key]?.cancel()
-        workItems[key] = nil
-
-        guard elapsed < interval else {
-            // Leading edge: enough time has passed, write now so the monitor tracks.
-            lastWrite[key] = now
-            apply()
+        guard let selectedIndex else {
+            guard shortestDelay.isFinite else { return }
+            let item = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated { self?.pump() }
+            }
+            wakeItem = item
+            DispatchQueue.main.asyncAfter(deadline: now + shortestDelay, execute: item)
             return
         }
 
-        // Trailing edge: coalesce until the throttle window elapses, then write the
-        // latest value so the drag still settles on exactly where the user left it.
-        let delay = interval - elapsed
-        let item = DispatchWorkItem { [weak self] in
-            self?.workItems[key] = nil
-            self?.lastWrite[key] = DispatchTime.now()
-            apply()
+        let key = fairKeys.remove(at: selectedIndex)
+        guard let command = pending.removeValue(forKey: key) else {
+            pump()
+            return
         }
-        workItems[key] = item
-        DispatchQueue.main.asyncAfter(deadline: now + delay, execute: item)
+        active = command
+        lastStart[key] = now
+        let validity = validity
+        let box = WorkBox(command)
+        worker.async { [weak self, validity, box] in
+            // This is the final fence immediately before backend entry. A command invalidated
+            // while waiting behind another slow monitor never calls its operation.
+            guard validity.contains(box.command.key.connection) else {
+                DispatchQueue.main.async { self?.finish(box.command, outcome: nil) }
+                return
+            }
+            let outcome: Outcome
+            do {
+                try box.command.operation()
+                outcome = .succeeded
+            } catch {
+                outcome = .failed(error.localizedDescription)
+            }
+            DispatchQueue.main.async { self?.finish(box.command, outcome: outcome) }
+        }
     }
 
-    /// Drop throttle bookkeeping — and cancel pending trailing writes — for keys that are no
-    /// longer live (their display disconnected). The entries are tiny but unbounded over a
-    /// long uptime, and a cancelled write can't land on a re-used display ID.
-    func retainOnly(where isLive: (String) -> Bool) {
-        lastWrite = lastWrite.filter { isLive($0.key) }
-        for key in workItems.keys where !isLive(key) {
-            workItems[key]?.cancel()
-            workItems[key] = nil
+    private func finish(_ command: Command, outcome: Outcome?) {
+        guard active?.key == command.key else {
+            return
+        }
+        active = nil
+        // If reconfiguration began during an already-entered call, neither success nor failure is
+        // authoritative for the new connection. The desired preference is replayed after settle.
+        if let outcome, validity.contains(command.key.connection) {
+            // Failures are actionable immediately. Successful leading/intermediate writes stay
+            // internal while a newer value is pending; only the settled success updates UI state.
+            if case .failed = outcome {
+                command.completion(outcome)
+            } else if pending[command.key] == nil {
+                command.completion(outcome)
+            }
+        }
+        // A key that accumulated another value while active goes behind unrelated waiting keys.
+        // Otherwise one noisy slider can repeatedly win the head slot and starve a second panel.
+        if fairKeys.count > 1,
+           let repeatedIndex = fairKeys.firstIndex(of: command.key) {
+            let repeated = fairKeys.remove(at: repeatedIndex)
+            fairKeys.append(repeated)
+        }
+        pump()
+        if active == nil, pending.isEmpty, !idleCallbacks.isEmpty {
+            let callbacks = idleCallbacks
+            idleCallbacks.removeAll()
+            callbacks.forEach { $0() }
         }
     }
 }

@@ -62,6 +62,13 @@ final class KeyboardControlService {
     /// Fired when an active media-key binding matches. Returns whether the key was handled.
     var onAction: ((HotKeyAction) -> Bool)?
 
+    /// Set while a shortcut recorder is armed. The tap sits ahead of every app, so a combo that
+    /// already has a binding would otherwise be consumed here and never reach the recorder's
+    /// `NSEvent` monitor — making an assigned media key impossible to reassign. While this is
+    /// non-nil the key is handed to the recorder and swallowed instead of dispatched, so testing
+    /// a combination can't also move brightness or volume.
+    var onRecordShortcut: ((MediaKeyShortcut) -> Void)?
+
     var hasAccessibilityPermission: Bool {
         AXIsProcessTrusted()
     }
@@ -157,6 +164,12 @@ final class KeyboardControlService {
     /// Returns true when MonitorFlux handled the key (so the tap swallows the event).
     func handle(keyCode: Int, control: Bool, shift: Bool, command: Bool = false, option: Bool = false) -> Bool {
         let incoming = MediaKeyShortcut(keyCode: keyCode, control: control, shift: shift, command: command, option: option)
+        // Recording wins over dispatch — see `onRecordShortcut`. Swallowed either way, so the
+        // key being recorded doesn't also fire its old action or reach macOS.
+        if let onRecordShortcut {
+            onRecordShortcut(incoming)
+            return true
+        }
         guard let action = mediaBindings[incoming] else {
             return false
         }

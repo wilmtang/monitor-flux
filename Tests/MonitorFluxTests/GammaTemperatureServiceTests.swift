@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 wilmtang. Part of MonitorFlux, free software under the GNU
+// Affero General Public License v3.0 or later. See LICENSE. No warranty.
+
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import MonitorFlux
+
+final class GammaTemperatureServiceTests: XCTestCase {
+    private let display = DisplayInfo(
+        id: 7,
+        name: "Test Display",
+        persistentID: "test-display",
+        frameDescription: "1920 × 1080",
+        isBuiltIn: false
+    )
+
+    func testReadFailureNeverWritesSyntheticBaselineOrResetsAgainOnQuit() {
+        let fake = FakeGammaIO()
+        fake.readResults = [.failure(FakeError.read)]
+        let service = GammaTemperatureService(io: fake.io)
+
+        let message = service.apply(displays: [display], preferences: warmedPreferences())
+        XCTAssertEqual(fake.resetCount, 1)
+        XCTAssertTrue(fake.writeAttempts.isEmpty)
+        XCTAssertEqual(service.debugState.baselineCount, 0)
+        XCTAssertEqual(service.debugState.appliedCount, 0)
+        XCTAssertTrue(message.contains("failed 1"))
+
+        service.restoreIfWritten()
+        XCTAssertEqual(fake.resetCount, 1, "reset-only session must not reset ColorSync again on quit")
+        XCTAssertTrue(fake.writeAttempts.isEmpty)
+    }
+
+    func testLaterReadSuccessUsesActualNonlinearBaselineWithoutSecondReset() throws {
+        let fake = FakeGammaIO()
+        let baseline = nonlinearTables()
+        fake.readResults = [.failure(FakeError.read), .success(baseline)]
+        let service = GammaTemperatureService(io: fake.io)
+        let preferences = warmedPreferences()
+
+        _ = service.apply(displays: [display], preferences: preferences)
+        _ = service.apply(displays: [display], preferences: preferences)
+
+        XCTAssertEqual(fake.resetCount, 1)
+        let adjusted = try XCTUnwrap(fake.writeAttempts.last?.tables)
+        XCTAssertNotEqual(adjusted, baseline)
+        XCTAssertEqual(adjusted.red[1], baseline.red[1], accuracy: 0.0001)
+        XCTAssertLessThan(adjusted.blue[1], baseline.blue[1], "warmth must derive from the captured nonlinear table")
+    }
+
+    func testFailedAdjustmentWriteRetainsBaselineAndRetries() {
+        let fake = FakeGammaIO()
+        fake.readResults = [.success(nonlinearTables())]
+        fake.failNextWrites = 1
+        let service = GammaTemperatureService(io: fake.io)
+        let preferences = warmedPreferences()
+
+        _ = service.apply(displays: [display], preferences: preferences)
+        XCTAssertEqual(service.debugState.baselineCount, 1)
+        XCTAssertEqual(service.debugState.appliedCount, 0)
+        XCTAssertFalse(service.debugState.didWriteAdjustment)
+
+        _ = service.apply(displays: [display], preferences: preferences)
+        XCTAssertEqual(fake.readCount, 1, "retry must keep the original captured baseline")
+        XCTAssertEqual(service.debugState.appliedCount, 1)
+        XCTAssertTrue(service.debugState.didWriteAdjustment)
+    }
+
+    func testFailedRestoreRemainsPendingUntilSuccessfulRetry() throws {
+        let fake = FakeGammaIO()
+        let baseline = nonlinearTables()
+        fake.readResults = [.success(baseline)]
+        let service = GammaTemperatureService(io: fake.io)
+        _ = service.apply(displays: [display], preferences: warmedPreferences())
+
+        fake.failNextWrites = 1
+        let failed = service.apply(displays: [display], preferences: .defaultsWithWarmthOff)
+        XCTAssertTrue(failed.contains("restore failed"))
+        XCTAssertEqual(service.debugState.baselineCount, 1)
+        XCTAssertEqual(service.debugState.appliedCount, 1)
+
+        let restored = service.apply(displays: [display], preferences: .defaultsWithWarmthOff)
+        XCTAssertEqual(restored, "Off")
+        XCTAssertEqual(service.debugState.baselineCount, 0)
+        XCTAssertEqual(service.debugState.appliedCount, 0)
+        XCTAssertEqual(try XCTUnwrap(fake.writeAttempts.last?.tables), baseline)
+    }
+
+    func testQuitRestoresCapturedBaselineAfterAmbiguousFailedWrite() throws {
+        let fake = FakeGammaIO()
+        let baseline = nonlinearTables()
+        fake.readResults = [.success(baseline)]
+        fake.failNextWrites = 1
+        let service = GammaTemperatureService(io: fake.io)
+        _ = service.apply(displays: [display], preferences: warmedPreferences())
+
+        service.restoreIfWritten()
+
+        XCTAssertEqual(try XCTUnwrap(fake.writeAttempts.last?.tables), baseline)
+        XCTAssertEqual(service.debugState.baselineCount, 0)
+        XCTAssertEqual(fake.resetCount, 1, "quit restoration is per-display, not another global reset")
+    }
+
+    func testReusedRoutingIDDiscardsDepartedOwnerAndReadsReplacementBeforeWriting() throws {
+        let replacement = DisplayInfo(
+            id: display.id,
+            name: "Replacement",
+            persistentID: "replacement-display",
+            frameDescription: display.frameDescription,
+            isBuiltIn: false
+        )
+        let originalBaseline = nonlinearTables()
+        let replacementBaseline = alternateTables()
+        let fake = FakeGammaIO()
+        fake.readResults = [.success(originalBaseline), .success(replacementBaseline)]
+        let service = GammaTemperatureService(io: fake.io)
+
+        _ = service.apply(displays: [display], preferences: warmedPreferences())
+        fake.writeAttempts.removeAll()
+        service.reconcileDisplayOwnership(displays: [replacement])
+
+        XCTAssertTrue(fake.writeAttempts.isEmpty, "an absent owner's baseline must not be written to its recycled route")
+        _ = service.apply(
+            displays: [replacement],
+            preferences: warmedPreferences(for: [replacement])
+        )
+
+        XCTAssertEqual(fake.readAttempts, [display.id, replacement.id])
+        let replacementWrite = try XCTUnwrap(fake.writeAttempts.last)
+        XCTAssertEqual(replacementWrite.displayID, replacement.id)
+        XCTAssertNotEqual(replacementWrite.tables, originalBaseline)
+        XCTAssertNotEqual(replacementWrite.tables, replacementBaseline)
+    }
+
+    func testOrdinaryRefreshRetainsOriginalBaselineForSameOwnerAndProfile() {
+        let fake = FakeGammaIO()
+        fake.readResults = [.success(nonlinearTables())]
+        let service = GammaTemperatureService(io: fake.io)
+        let preferences = warmedPreferences()
+
+        _ = service.apply(displays: [display], preferences: preferences)
+        service.reconcileDisplayOwnership(displays: [display])
+        _ = service.apply(displays: [display], preferences: preferences)
+
+        XCTAssertEqual(fake.readCount, 1, "a generation-only refresh must not recapture the adjusted LUT")
+        XCTAssertEqual(fake.writeAttempts.count, 1, "the migrated applied adjustment remains authoritative")
+    }
+
+    func testProfileChangeDiscardsOldBaselineAndReadsNewProfileBeforeAdjustment() throws {
+        let oldBaseline = nonlinearTables()
+        let newBaseline = alternateTables()
+        let fake = FakeGammaIO()
+        fake.profileIdentifiers[display.id] = "profile-P"
+        fake.readResults = [.success(oldBaseline), .success(newBaseline)]
+        let service = GammaTemperatureService(io: fake.io)
+        let preferences = warmedPreferences()
+
+        _ = service.apply(displays: [display], preferences: preferences)
+        fake.writeAttempts.removeAll()
+        fake.profileIdentifiers[display.id] = "profile-Q"
+        service.reconcileDisplayOwnership(displays: [display])
+
+        XCTAssertTrue(fake.writeAttempts.isEmpty, "a baseline captured under profile P is invalid under Q")
+        _ = service.apply(displays: [display], preferences: preferences)
+        let write = try XCTUnwrap(fake.writeAttempts.last)
+        XCTAssertNotEqual(write.tables, oldBaseline)
+        XCTAssertNotEqual(write.tables, newBaseline)
+        XCTAssertEqual(fake.readCount, 2)
+    }
+
+    func testMirroredToUnmirroredRetainsMasterAndCapturesNewTarget() {
+        let master = display
+        let child = DisplayInfo(
+            id: 8,
+            name: "Mirror Child",
+            persistentID: "mirror-child",
+            frameDescription: display.frameDescription,
+            isBuiltIn: false,
+            mirrorMaster: master.id
+        )
+        let unmirroredChild = DisplayInfo(
+            id: child.id,
+            name: child.name,
+            persistentID: child.persistentID,
+            frameDescription: child.frameDescription,
+            isBuiltIn: false
+        )
+        let fake = FakeGammaIO()
+        fake.readResults = [.success(nonlinearTables()), .success(alternateTables())]
+        let service = GammaTemperatureService(io: fake.io)
+        let preferences = warmedPreferences(for: [master, child])
+
+        _ = service.apply(displays: [master, child], preferences: preferences)
+        service.reconcileDisplayOwnership(displays: [master, unmirroredChild])
+        _ = service.apply(displays: [master, unmirroredChild], preferences: preferences)
+
+        XCTAssertEqual(fake.readAttempts, [master.id, child.id])
+        XCTAssertEqual(fake.writeAttempts.map(\.displayID), [master.id, child.id])
+    }
+
+    func testMirrorMasterChangeRestoresDepartingLiveMasterBeforeCapturingNewMaster() throws {
+        let masterA = display
+        let childB = DisplayInfo(
+            id: 8,
+            name: "Display B",
+            persistentID: "display-b",
+            frameDescription: display.frameDescription,
+            isBuiltIn: false,
+            mirrorMaster: masterA.id
+        )
+        let childA = DisplayInfo(
+            id: masterA.id,
+            name: masterA.name,
+            persistentID: masterA.persistentID,
+            frameDescription: masterA.frameDescription,
+            isBuiltIn: false,
+            mirrorMaster: childB.id
+        )
+        let masterB = DisplayInfo(
+            id: childB.id,
+            name: childB.name,
+            persistentID: childB.persistentID,
+            frameDescription: childB.frameDescription,
+            isBuiltIn: false
+        )
+        let baselineA = nonlinearTables()
+        let baselineB = alternateTables()
+        let fake = FakeGammaIO()
+        fake.readResults = [.success(baselineA), .success(baselineB)]
+        let service = GammaTemperatureService(io: fake.io)
+        let preferences = warmedPreferences(for: [masterA, childB])
+
+        _ = service.apply(displays: [masterA, childB], preferences: preferences)
+        fake.writeAttempts.removeAll()
+        service.reconcileDisplayOwnership(displays: [childA, masterB])
+
+        let restore = try XCTUnwrap(fake.writeAttempts.first)
+        XCTAssertEqual(restore.displayID, masterA.id)
+        XCTAssertEqual(restore.tables, baselineA)
+        _ = service.apply(displays: [childA, masterB], preferences: preferences)
+        XCTAssertEqual(fake.readAttempts, [masterA.id, masterB.id])
+        XCTAssertEqual(fake.writeAttempts.last?.displayID, masterB.id)
+    }
+
+    func testPendingRestoreIsDiscardedWhenOwnerLeavesBeforeRouteIsReused() {
+        let replacement = DisplayInfo(
+            id: display.id,
+            name: "Replacement",
+            persistentID: "replacement-display",
+            frameDescription: display.frameDescription,
+            isBuiltIn: false
+        )
+        let fake = FakeGammaIO()
+        fake.readResults = [.success(nonlinearTables())]
+        let service = GammaTemperatureService(io: fake.io)
+        _ = service.apply(displays: [display], preferences: warmedPreferences())
+        fake.failNextWrites = 1
+        _ = service.apply(displays: [display], preferences: .defaultsWithWarmthOff)
+        fake.writeAttempts.removeAll()
+
+        service.reconcileDisplayOwnership(displays: [replacement])
+
+        XCTAssertTrue(fake.writeAttempts.isEmpty)
+        XCTAssertEqual(service.debugState.baselineCount, 0)
+    }
+
+    private func warmedPreferences(for displays: [DisplayInfo]? = nil) -> AppPreferences {
+        var preferences = AppPreferences.defaults
+        preferences.colorMode = .manual
+        preferences.manualTemperature = 3_500
+        for target in displays ?? [display] {
+            preferences.displayPreferences[target.key] = DisplayPreferences()
+        }
+        return preferences
+    }
+
+    private func nonlinearTables() -> GammaTables {
+        GammaTables(
+            red: [0, 0.31, 0.72, 1],
+            green: [0, 0.27, 0.68, 0.98],
+            blue: [0, 0.22, 0.61, 0.95]
+        )
+    }
+
+    private func alternateTables() -> GammaTables {
+        GammaTables(
+            red: [0, 0.18, 0.63, 0.99],
+            green: [0, 0.16, 0.57, 0.96],
+            blue: [0, 0.14, 0.52, 0.91]
+        )
+    }
+}
+
+private enum FakeError: Error {
+    case read
+    case write
+}
+
+private final class FakeGammaIO {
+    struct WriteAttempt {
+        var displayID: CGDirectDisplayID
+        var tables: GammaTables
+    }
+
+    var resetCount = 0
+    var readCount = 0
+    var readAttempts: [CGDirectDisplayID] = []
+    var readResults: [Result<GammaTables, Error>] = []
+    var failNextWrites = 0
+    var writeAttempts: [WriteAttempt] = []
+    var profileIdentifiers: [CGDirectDisplayID: String] = [:]
+
+    lazy var io = GammaTableIO(
+        resetColorSync: { [unowned self] in resetCount += 1 },
+        read: { [unowned self] displayID in
+            readCount += 1
+            readAttempts.append(displayID)
+            return try readResults.removeFirst().get()
+        },
+        write: { [unowned self] tables, displayID in
+            writeAttempts.append(WriteAttempt(displayID: displayID, tables: tables))
+            if failNextWrites > 0 {
+                failNextWrites -= 1
+                throw FakeError.write
+            }
+        },
+        profileIdentifier: { [unowned self] displayID in
+            profileIdentifiers[displayID, default: "profile-default"]
+        }
+    )
+}
+
+private extension AppPreferences {
+    static var defaultsWithWarmthOff: AppPreferences {
+        var preferences = AppPreferences.defaults
+        preferences.colorMode = .off
+        return preferences
+    }
+}

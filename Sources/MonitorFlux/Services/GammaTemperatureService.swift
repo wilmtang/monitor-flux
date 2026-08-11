@@ -19,15 +19,44 @@ enum GammaTemperatureError: LocalizedError {
     }
 }
 
-final class GammaTemperatureService {
-    private struct GammaTables {
-        var red: [CGGammaValue]
-        var green: [CGGammaValue]
-        var blue: [CGGammaValue]
+struct GammaTables: Equatable {
+    var red: [CGGammaValue]
+    var green: [CGGammaValue]
+    var blue: [CGGammaValue]
 
-        var count: Int {
-            min(red.count, green.count, blue.count)
-        }
+    var count: Int {
+        min(red.count, green.count, blue.count)
+    }
+}
+
+/// Injectable LUT boundary. Tests can script reset/read/write independently without touching the
+/// real screen; production remains the only place that calls CoreGraphics.
+struct GammaTableIO: @unchecked Sendable {
+    var resetColorSync: () -> Void
+    var read: (CGDirectDisplayID) throws -> GammaTables
+    var write: (GammaTables, CGDirectDisplayID) throws -> Void
+    var profileIdentifier: (CGDirectDisplayID) -> String
+
+    static let system = GammaTableIO(
+        resetColorSync: { CGDisplayRestoreColorSyncSettings() },
+        read: { try readSystemGammaTables(for: $0) },
+        write: { try writeSystemGammaTables($0, for: $1) },
+        profileIdentifier: { systemGammaProfileIdentifier(for: $0) }
+    )
+}
+
+struct GammaOwnership: Hashable, Sendable {
+    var physicalIdentity: String
+    var profileIdentifier: String
+}
+
+final class GammaTemperatureService {
+    private struct OwnershipSnapshot {
+        var owner: GammaOwnership
+        var oldDisplayID: CGDirectDisplayID
+        var baseline: GammaTables?
+        var adjustment: GammaAdjustment?
+        var lastSet: GammaTables?
     }
 
     private var baselines: [CGDirectDisplayID: GammaTables] = [:]
@@ -35,16 +64,47 @@ final class GammaTemperatureService {
     /// The exact tables we last wrote per display, so we can read the LUT back and notice
     /// when another gamma app (Night Shift, f.lux…) has overwritten it.
     private var lastSetTables: [CGDirectDisplayID: GammaTables] = [:]
-    private var didStartSession = false
-    private let tableSize = 256
+    private var ownershipByDisplayID: [CGDirectDisplayID: GammaOwnership] = [:]
+    private var currentOwnershipByDisplayID: [CGDirectDisplayID: GammaOwnership] = [:]
+    private var topologySignature: [String] = []
+    /// A crash-recovery reset may have happened even when baseline acquisition then failed. Keep
+    /// that separate from a successful adjustment write so quit never issues a second global reset
+    /// for a reset-only session.
+    private var didAttemptSessionReset = false
+    private var didWriteAdjustment = false
+    private let io: GammaTableIO
+
+    init(io: GammaTableIO = .system) {
+        self.io = io
+    }
+
+    struct DebugState: Equatable {
+        var baselineCount: Int
+        var appliedCount: Int
+        var didAttemptSessionReset: Bool
+        var didWriteAdjustment: Bool
+    }
+
+    var debugState: DebugState {
+        DebugState(
+            baselineCount: baselines.count,
+            appliedCount: appliedAdjustments.count,
+            didAttemptSessionReset: didAttemptSessionReset,
+            didWriteAdjustment: didWriteAdjustment
+        )
+    }
 
     func apply(displays: [DisplayInfo], preferences: AppPreferences) -> String {
         // The plan is the single truth for what (if anything) gets written: software dimming
         // applies even when warmth's mode is Off, so don't short-circuit on the mode —
         // an all-neutral plan restores instead.
         let adjustmentsByDisplay = GammaPlan.adjustments(displays: displays, preferences: preferences)
+        ensureOwnershipIsCurrent(for: displays)
         if adjustmentsByDisplay.isEmpty {
-            restoreIfNeeded()
+            let restoreFailures = restoreIfNeeded()
+            if restoreFailures > 0 {
+                return "Color restore failed on \(restoreFailures) display\(restoreFailures == 1 ? "" : "s")"
+            }
             // User-facing (the plain "Warmth" status row) — no "gamma" jargon here; that
             // word stays in the ⓘ tooltip and the advanced Diagnostics pane.
             return preferences.colorMode != .off ? "No warming now" : "Off"
@@ -59,31 +119,36 @@ final class GammaTemperatureService {
 
         // Restore only displays we previously adjusted that are no longer enabled,
         // so disabling color on one display doesn't flicker the others.
-        let droppedIDs = Set(appliedAdjustments.keys).subtracting(enabledDisplayIDs)
-        if !droppedIDs.isEmpty {
-            restoreDisplays(droppedIDs)
-        }
+        let droppedIDs = Set(baselines.keys).subtracting(enabledDisplayIDs)
+        let restoreFailures = restoreDisplays(droppedIDs)
 
-        for display in displays {
-            guard let adjustment = adjustmentsByDisplay[display.id] else {
+        for displayID in adjustmentsByDisplay.keys.sorted() {
+            guard let adjustment = adjustmentsByDisplay[displayID] else {
                 continue
             }
-            if appliedAdjustments[display.id] == adjustment {
+            if appliedAdjustments[displayID] == adjustment,
+               ownershipByDisplayID[displayID] == currentOwnershipByDisplayID[displayID] {
                 skipped += 1
                 continue
             }
 
             do {
-                let baseline = try baselineTables(for: display.id)
+                guard let ownership = currentOwnershipByDisplayID[displayID] else {
+                    failed += 1
+                    continue
+                }
+                let baseline = try baselineTables(for: displayID, ownership: ownership)
                 let adjusted = scaledTables(from: baseline, adjustment: adjustment)
-                try setTables(adjusted, for: display.id)
-                appliedAdjustments[display.id] = adjustment
+                try setTables(adjusted, for: displayID)
+                appliedAdjustments[displayID] = adjustment
+                didWriteAdjustment = true
                 applied += 1
             } catch {
                 failed += 1
             }
         }
 
+        failed += restoreFailures
         if failed == 0 {
             if applied == 0, skipped > 0 {
                 return "Applied to \(skipped) display\(skipped == 1 ? "" : "s")"
@@ -112,11 +177,15 @@ final class GammaTemperatureService {
 
     func restore() {
         AppLog.gamma.notice("Restored system color tables")
-        CGDisplayRestoreColorSyncSettings()
+        io.resetColorSync()
         baselines.removeAll()
         appliedAdjustments.removeAll()
         lastSetTables.removeAll()
-        didStartSession = false
+        ownershipByDisplayID.removeAll()
+        currentOwnershipByDisplayID.removeAll()
+        topologySignature = []
+        didAttemptSessionReset = false
+        didWriteAdjustment = false
     }
 
     /// Quit-path restore: reset the color tables only when this session actually wrote gamma.
@@ -124,19 +193,26 @@ final class GammaTemperatureService {
     /// as a DDC controller) must not flicker the screen on quit or stomp another color app's
     /// tables (f.lux, Night Shift) with a ColorSync reset.
     func restoreIfWritten() {
-        guard didStartSession else {
+        guard didWriteAdjustment || !baselines.isEmpty else {
             return
         }
-        restore()
+        let failures = restoreDisplays(Set(baselines.keys))
+        if failures == 0 {
+            didAttemptSessionReset = false
+            didWriteAdjustment = false
+            AppLog.gamma.notice("Restored captured color tables")
+        }
     }
 
     /// True when the current LUT for any display we've warmed no longer matches what we last
     /// wrote — i.e. another app is also editing gamma and the two are fighting. Reading the
     /// table is cheap and causes no flash. Returns false until we've written at least once.
     func detectsForeignGammaChange(displays: [DisplayInfo]) -> Bool {
-        for display in displays {
-            guard let lastSet = lastSetTables[display.id],
-                  let current = readTables(for: display.id)
+        ensureOwnershipIsCurrent(for: displays)
+        for displayID in lastSetTables.keys {
+            guard let lastSet = lastSetTables[displayID],
+                  ownershipByDisplayID[displayID] == currentOwnershipByDisplayID[displayID],
+                  let current = try? io.read(displayID)
             else {
                 continue
             }
@@ -172,80 +248,172 @@ final class GammaTemperatureService {
     /// per-display baselines are captured from clean system tables rather than from
     /// an already-warmed table — which would compound warmth on every launch.
     private func ensureSessionStarted() {
-        guard !didStartSession else {
+        guard !didAttemptSessionReset else {
             return
         }
 
-        didStartSession = true
-        CGDisplayRestoreColorSyncSettings()
+        didAttemptSessionReset = true
+        io.resetColorSync()
         baselines.removeAll()
         appliedAdjustments.removeAll()
     }
 
-    private func restoreDisplays(_ ids: Set<CGDirectDisplayID>) {
-        var didGlobalRestore = false
-        for id in ids {
-            if let baseline = baselines[id] {
-                try? setTables(baseline, for: id)
-            } else if !didGlobalRestore {
-                CGDisplayRestoreColorSyncSettings()
-                didGlobalRestore = true
+    /// Reconcile routing IDs against stable physical/profile owners. Call on every settled display
+    /// refresh (including explicit profile-change callbacks), not on drag ticks. Exact owners
+    /// migrate without recapturing an already-adjusted LUT; absent owners are discarded without a
+    /// write; a live owner that leaves the effective set is restored before release.
+    func reconcileDisplayOwnership(displays: [DisplayInfo]) {
+        let nextOwnership = ownershipMap(for: displays)
+        let livePhysicalIdentities = Set(displays.filter { !$0.isVirtual }.map(\.persistentID))
+
+        let snapshots = ownershipByDisplayID.map { displayID, owner in
+            OwnershipSnapshot(
+                owner: owner,
+                oldDisplayID: displayID,
+                baseline: baselines[displayID],
+                adjustment: appliedAdjustments[displayID],
+                lastSet: lastSetTables[displayID]
+            )
+        }
+
+        baselines.removeAll(keepingCapacity: true)
+        appliedAdjustments.removeAll(keepingCapacity: true)
+        lastSetTables.removeAll(keepingCapacity: true)
+        ownershipByDisplayID.removeAll(keepingCapacity: true)
+
+        for snapshot in snapshots {
+            if let migratedID = nextOwnership.first(where: { $0.value == snapshot.owner })?.key {
+                retain(snapshot, at: migratedID)
+                continue
             }
-            baselines[id] = nil
-            appliedAdjustments[id] = nil
-            lastSetTables[id] = nil
+            guard livePhysicalIdentities.contains(snapshot.owner.physicalIdentity) else {
+                // Numeric route may already belong to a replacement monitor. Never write the
+                // departed owner's baseline to prove absence; simply release its journal.
+                continue
+            }
+            if nextOwnership.values.contains(where: {
+                $0.physicalIdentity == snapshot.owner.physicalIdentity
+                    && $0.profileIdentifier != snapshot.owner.profileIdentifier
+            }) {
+                // Same physical monitor, new ColorSync profile. The old profile's baseline is not
+                // valid under the new profile and must never be written into it.
+                continue
+            }
+            guard let baseline = snapshot.baseline else {
+                continue
+            }
+            do {
+                try io.write(baseline, snapshot.oldDisplayID)
+            } catch {
+                // A still-live departing effective target remains pending until a later reconcile.
+                retain(snapshot, at: snapshot.oldDisplayID)
+            }
+        }
+
+        currentOwnershipByDisplayID = nextOwnership
+        topologySignature = signature(for: displays)
+    }
+
+    private func retain(_ snapshot: OwnershipSnapshot, at displayID: CGDirectDisplayID) {
+        ownershipByDisplayID[displayID] = snapshot.owner
+        if let baseline = snapshot.baseline {
+            baselines[displayID] = baseline
+        }
+        if let adjustment = snapshot.adjustment {
+            appliedAdjustments[displayID] = adjustment
+        }
+        if let lastSet = snapshot.lastSet {
+            lastSetTables[displayID] = lastSet
         }
     }
 
-    private func restoreIfNeeded() {
+    private func ensureOwnershipIsCurrent(for displays: [DisplayInfo]) {
+        let nextSignature = signature(for: displays)
+        if currentOwnershipByDisplayID.isEmpty || topologySignature != nextSignature {
+            reconcileDisplayOwnership(displays: displays)
+        }
+    }
+
+    private func signature(for displays: [DisplayInfo]) -> [String] {
+        displays
+            .filter { !$0.isVirtual }
+            .map { "\($0.persistentID)|\($0.id)|\($0.effectiveID)" }
+            .sorted()
+    }
+
+    private func ownershipMap(for displays: [DisplayInfo]) -> [CGDirectDisplayID: GammaOwnership] {
+        let eligible = displays.filter { !$0.isVirtual }
+        let grouped = Dictionary(grouping: eligible, by: \.effectiveID)
+        var result: [CGDirectDisplayID: GammaOwnership] = [:]
+        for (effectiveID, members) in grouped {
+            guard let representative = members.first(where: { $0.id == effectiveID })
+                ?? members.sorted(by: { $0.persistentID < $1.persistentID }).first
+            else {
+                continue
+            }
+            result[effectiveID] = GammaOwnership(
+                physicalIdentity: representative.persistentID,
+                profileIdentifier: io.profileIdentifier(effectiveID)
+            )
+        }
+        return result
+    }
+
+    /// Put each of `ids` back on its captured baseline and forget it. Callers pass a subset of
+    /// `appliedAdjustments.keys`, and a display only lands there after `baselineTables(for:)`
+    /// succeeded — so a baseline is always present. (An earlier `CGDisplayRestoreColorSyncSettings`
+    /// fallback for the baseline-less case was unreachable, and would have reset *every* display's
+    /// tables to drop one.)
+    @discardableResult
+    private func restoreDisplays(_ ids: Set<CGDirectDisplayID>) -> Int {
+        var failures = 0
+        for id in ids {
+            guard let baseline = baselines[id] else {
+                continue
+            }
+            do {
+                try io.write(baseline, id)
+                baselines[id] = nil
+                appliedAdjustments[id] = nil
+                lastSetTables[id] = nil
+                ownershipByDisplayID[id] = nil
+            } catch {
+                // A failed restore remains owned and retryable. Forgetting this baseline can leave
+                // the display modified forever while the UI claims color is off.
+                failures += 1
+                AppLog.gamma.error("Gamma restore failed on display \(id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        if baselines.isEmpty {
+            didWriteAdjustment = false
+        }
+        return failures
+    }
+
+    private func restoreIfNeeded() -> Int {
         guard !baselines.isEmpty || !appliedAdjustments.isEmpty else {
-            return
+            return 0
         }
-
-        restore()
+        let failures = restoreDisplays(Set(baselines.keys))
+        if failures == 0 {
+            didAttemptSessionReset = false
+        }
+        return failures
     }
 
-    private func baselineTables(for displayID: CGDirectDisplayID) throws -> GammaTables {
-        if let existing = baselines[displayID] {
+    private func baselineTables(
+        for displayID: CGDirectDisplayID,
+        ownership: GammaOwnership
+    ) throws -> GammaTables {
+        if ownershipByDisplayID[displayID] == ownership,
+           let existing = baselines[displayID] {
             return existing
         }
 
-        let baseline = readTables(for: displayID) ?? linearTables()
+        let baseline = try io.read(displayID)
         baselines[displayID] = baseline
+        ownershipByDisplayID[displayID] = ownership
         return baseline
-    }
-
-    private func readTables(for displayID: CGDirectDisplayID) -> GammaTables? {
-        var red = Array(repeating: CGGammaValue(0), count: tableSize)
-        var green = Array(repeating: CGGammaValue(0), count: tableSize)
-        var blue = Array(repeating: CGGammaValue(0), count: tableSize)
-        var sampleCount: UInt32 = 0
-
-        let error = red.withUnsafeMutableBufferPointer { redPointer in
-            green.withUnsafeMutableBufferPointer { greenPointer in
-                blue.withUnsafeMutableBufferPointer { bluePointer in
-                    CGGetDisplayTransferByTable(
-                        displayID,
-                        UInt32(tableSize),
-                        redPointer.baseAddress,
-                        greenPointer.baseAddress,
-                        bluePointer.baseAddress,
-                        &sampleCount
-                    )
-                }
-            }
-        }
-
-        guard error == .success, sampleCount > 0 else {
-            return nil
-        }
-
-        let count = min(Int(sampleCount), tableSize)
-        return GammaTables(
-            red: Array(red.prefix(count)),
-            green: Array(green.prefix(count)),
-            blue: Array(blue.prefix(count))
-        )
     }
 
     private func setTables(_ tables: GammaTables, for displayID: CGDirectDisplayID) throws {
@@ -254,23 +422,7 @@ final class GammaTemperatureService {
             throw GammaTemperatureError.emptyTable
         }
 
-        let error = tables.red.withUnsafeBufferPointer { redPointer in
-            tables.green.withUnsafeBufferPointer { greenPointer in
-                tables.blue.withUnsafeBufferPointer { bluePointer in
-                    CGSetDisplayTransferByTable(
-                        displayID,
-                        UInt32(count),
-                        redPointer.baseAddress,
-                        greenPointer.baseAddress,
-                        bluePointer.baseAddress
-                    )
-                }
-            }
-        }
-
-        guard error == .success else {
-            throw GammaTemperatureError.coreGraphicsFailure(error.rawValue)
-        }
+        try io.write(tables, displayID)
         lastSetTables[displayID] = tables
     }
 
@@ -281,41 +433,97 @@ final class GammaTemperatureService {
                 CGGammaValue(GammaCompositor.adjustedValue(
                     Double(value),
                     channelMultiplier: multipliers.red,
-                    brightnessPercent: adjustment.brightnessPercent,
-                    contrastPercent: adjustment.contrastPercent
+                    brightnessPercent: adjustment.brightnessPercent
                 ))
             },
             green: baseline.green.map { value in
                 CGGammaValue(GammaCompositor.adjustedValue(
                     Double(value),
                     channelMultiplier: multipliers.green,
-                    brightnessPercent: adjustment.brightnessPercent,
-                    contrastPercent: adjustment.contrastPercent
+                    brightnessPercent: adjustment.brightnessPercent
                 ))
             },
             blue: baseline.blue.map { value in
                 CGGammaValue(GammaCompositor.adjustedValue(
                     Double(value),
                     channelMultiplier: multipliers.blue,
-                    brightnessPercent: adjustment.brightnessPercent,
-                    contrastPercent: adjustment.contrastPercent
+                    brightnessPercent: adjustment.brightnessPercent
                 ))
             }
         )
     }
 
-    private func linearTables() -> GammaTables {
-        var red: [CGGammaValue] = []
-        var green: [CGGammaValue] = []
-        var blue: [CGGammaValue] = []
+}
 
-        for index in 0..<tableSize {
-            let value = CGGammaValue(Double(index) / Double(tableSize - 1))
-            red.append(value)
-            green.append(value)
-            blue.append(value)
+private func systemGammaProfileIdentifier(for displayID: CGDirectDisplayID) -> String {
+    let colorSpace = CGDisplayCopyColorSpace(displayID)
+    if let data = colorSpace.copyICCData() as Data? {
+        // Stable, deterministic FNV-1a fingerprint. This is identity only; cryptographic strength
+        // is irrelevant, while avoiding the randomized process seed of Swift's `Hasher` matters.
+        var fingerprint: UInt64 = 14_695_981_039_346_656_037
+        for byte in data {
+            fingerprint ^= UInt64(byte)
+            fingerprint &*= 1_099_511_628_211
         }
+        return String(fingerprint, radix: 16)
+    }
+    return colorSpace.name.map { String(describing: $0) } ?? "unnamed"
+}
 
-        return GammaTables(red: red, green: green, blue: blue)
+private func readSystemGammaTables(for displayID: CGDirectDisplayID) throws -> GammaTables {
+    let tableSize = 256
+    var red = Array(repeating: CGGammaValue(0), count: tableSize)
+    var green = Array(repeating: CGGammaValue(0), count: tableSize)
+    var blue = Array(repeating: CGGammaValue(0), count: tableSize)
+    var sampleCount: UInt32 = 0
+
+    let error = red.withUnsafeMutableBufferPointer { redPointer in
+        green.withUnsafeMutableBufferPointer { greenPointer in
+            blue.withUnsafeMutableBufferPointer { bluePointer in
+                CGGetDisplayTransferByTable(
+                    displayID,
+                    UInt32(tableSize),
+                    redPointer.baseAddress,
+                    greenPointer.baseAddress,
+                    bluePointer.baseAddress,
+                    &sampleCount
+                )
+            }
+        }
+    }
+    guard error == .success else {
+        throw GammaTemperatureError.coreGraphicsFailure(error.rawValue)
+    }
+    guard sampleCount > 0 else {
+        throw GammaTemperatureError.emptyTable
+    }
+    let count = min(Int(sampleCount), tableSize)
+    return GammaTables(
+        red: Array(red.prefix(count)),
+        green: Array(green.prefix(count)),
+        blue: Array(blue.prefix(count))
+    )
+}
+
+private func writeSystemGammaTables(_ tables: GammaTables, for displayID: CGDirectDisplayID) throws {
+    let count = tables.count
+    guard count > 0 else {
+        throw GammaTemperatureError.emptyTable
+    }
+    let error = tables.red.withUnsafeBufferPointer { redPointer in
+        tables.green.withUnsafeBufferPointer { greenPointer in
+            tables.blue.withUnsafeBufferPointer { bluePointer in
+                CGSetDisplayTransferByTable(
+                    displayID,
+                    UInt32(count),
+                    redPointer.baseAddress,
+                    greenPointer.baseAddress,
+                    bluePointer.baseAddress
+                )
+            }
+        }
+    }
+    guard error == .success else {
+        throw GammaTemperatureError.coreGraphicsFailure(error.rawValue)
     }
 }

@@ -11,6 +11,13 @@ struct SettingsView: View {
     @State private var settingsTransferMessage: String?
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form
+                .onAppear { scrollToLaunchTarget(using: proxy) }
+        }
+    }
+
+    private var form: some View {
         Form {
             // No header on the first section: the pane is already titled "General" in the
             // window's title bar, and repeating it directly underneath reads as a stutter.
@@ -134,10 +141,9 @@ struct SettingsView: View {
                 Toggle("Enable warmth", isOn: Binding {
                     store.preferences.colorMode != .off
                 } set: { isOn in
-                    store.updateGlobalPreferences { preferences in
-                        // The one warmth on/off state is the mode: off ⇒ Off, on ⇒ Automatic.
-                        preferences.colorMode = isOn ? .clock : .off
-                    }
+                    // The one warmth on/off state is the mode. Turning it back on restores the
+                    // mode it was in, so a Fixed user doesn't land in Automatic.
+                    store.setWarmthEnabled(isOn)
                 })
                 .settingsSwitch()
                 Text("Turns warmth — the screen's color temperature — on or off everywhere. It's the same state as **Off** vs **Fixed / Automatic** on the Schedule screen. Warmth tints the image via the display's color tables (\u{201C}gamma\u{201D}); it never touches the real backlight, the monitor's own DDC controls, or volume. Software dimming is separate and keeps working with warmth off.")
@@ -154,6 +160,26 @@ struct SettingsView: View {
             // No Refresh Displays button here: the toolbar button covers every pane, and a
             // second copy on the same screen read as two different actions.
             Section("Backup") {
+                if store.corruptPreferencesRecovery != nil {
+                    WarningCard(
+                        title: "MonitorFlux could not read your saved settings",
+                        message: "Defaults are active. You can export the original settings for recovery, or keep the defaults when you are ready.",
+                        onClose: nil
+                    ) {
+                        HStack(spacing: 12) {
+                            Button("Export Original Settings…") {
+                                exportOriginalSettings()
+                            }
+                            Button("Keep Defaults") {
+                                store.keepDefaultsAfterCorruptPreferences()
+                                settingsTransferMessage = "Kept the current defaults."
+                            }
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Saved settings could not be read. Defaults are active. Export Original Settings or Keep Defaults.")
+                }
+
                 Button {
                     exportSettings()
                 } label: {
@@ -173,6 +199,7 @@ struct SettingsView: View {
                     .foregroundStyle(settingsTransferMessage == nil ? .secondary : .primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .id("backup")
 
             // Version was previously only visible in the hidden Diagnostics pane — bug reports
             // need it reachable without knowing about ⌘⇧D. The commit + build date live only in
@@ -183,6 +210,18 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("General")
+    }
+
+    /// Screenshot-only framing for the below-the-fold Backup recovery state.
+    private func scrollToLaunchTarget(using proxy: ScrollViewProxy) {
+        guard ProcessInfo.processInfo.environment["MONITORFLUX_SCROLL_TO"] == "backup" else {
+            return
+        }
+        for delay in [0.4, 0.9] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                proxy.scrollTo("backup", anchor: .top)
+            }
+        }
     }
 
     @MainActor
@@ -199,6 +238,26 @@ struct SettingsView: View {
             settingsTransferMessage = "Exported settings to \(url.lastPathComponent)."
         } catch {
             settingsTransferMessage = "Export failed: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor
+    private func exportOriginalSettings() {
+        guard let data = store.originalCorruptPreferencesData() else {
+            settingsTransferMessage = "The original settings are no longer available."
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.data]
+        panel.nameFieldStringValue = "MonitorFlux-Original-Settings.data"
+        guard panel.runModal() == .OK, let url = panel.url else {
+            return
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+            settingsTransferMessage = "Exported the exact original settings to \(url.lastPathComponent)."
+        } catch {
+            settingsTransferMessage = "Original settings export failed: \(error.localizedDescription)"
         }
     }
 
@@ -222,6 +281,9 @@ struct SettingsView: View {
                 : "Imported settings and applied current display settings."
             if !importedCompletely {
                 message += " Start at login could not be changed: \(store.loginItemMessage)"
+            }
+            if store.preferences.recoveredInvalidLocation {
+                message += " The saved location was invalid. Choose a location or use this Mac's location."
             }
             settingsTransferMessage = message
         } catch {

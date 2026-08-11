@@ -66,6 +66,19 @@ final class HotKeyCenterTests: XCTestCase {
         XCTAssertEqual(fake.unregisterCount, 1) // the first update's single token
     }
 
+    func testEmptyUpdateSuspendsAllRegistrationsUntilLatestMapIsRestored() {
+        let fake = FakeRegistrar()
+        let center = HotKeyCenter(registrar: fake)
+        _ = center.update([.brightnessUp: shortcut(10)])
+
+        _ = center.update([:])
+        XCTAssertEqual(fake.unregisterCount, 1)
+        XCTAssertTrue(fake.registeredActionIDs.contains(HotKeyAction.brightnessUp.hotKeyID))
+
+        _ = center.update([.volumeUp: shortcut(11)])
+        XCTAssertTrue(fake.registeredActionIDs.contains(HotKeyAction.volumeUp.hotKeyID))
+    }
+
     func testReregisteringClearsAStaleConflict() {
         let fake = FakeRegistrar()
         fake.failingKeyCodes = [10]
@@ -101,6 +114,19 @@ final class HotKeyCenterTests: XCTestCase {
 
         XCTAssertTrue(conflicts.isEmpty)
         XCTAssertEqual(fake.registeredActionIDs, [HotKeyAction.brightnessUp.hotKeyID])
+    }
+
+    func testUnsafeShortcutIsRejectedBeforeRegistrarBoundary() {
+        let fake = FakeRegistrar()
+        let center = HotKeyCenter(registrar: fake)
+
+        let conflicts = center.update([
+            .brightnessUp: GlobalShortcut(keyCode: 11, carbonModifiers: 0),
+            .volumeUp: GlobalShortcut(keyCode: 999, carbonModifiers: 256),
+        ])
+
+        XCTAssertEqual(conflicts, [.brightnessUp, .volumeUp])
+        XCTAssertTrue(fake.registeredActionIDs.isEmpty)
     }
 
     func testPressRoutesToMatchingAction() {

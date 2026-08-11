@@ -28,7 +28,7 @@ extension EnvironmentValues {
 
 /// Text roles with their macOS base point sizes (and inherent weight, for headline).
 enum ZoomFontRole {
-    case caption2, caption, footnote, callout, subheadline, body, headline, title3, title2, title
+    case caption2, caption, callout, body, headline, title3, title2
 
     var baseSize: CGFloat {
         switch self {
@@ -37,14 +37,11 @@ enum ZoomFontRole {
         // description text under controls, and System Settings pairs its 13 pt rows with
         // 11 pt descriptions (measured from its rendered pixels).
         case .caption: 11
-        case .footnote: 10
         case .callout: 12
-        case .subheadline: 11
         case .body: 13
         case .headline: 13
         case .title3: 15
         case .title2: 17
-        case .title: 22
         }
     }
 

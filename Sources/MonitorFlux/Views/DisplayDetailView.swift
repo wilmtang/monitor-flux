@@ -126,6 +126,17 @@ struct DisplayDetailView: View {
             Section {
                 unifiedBrightnessRow
                 brightnessCaption
+                if let failure = store.nativeBrightnessFailures[display.id] {
+                    WarningCard(
+                        title: "Backlight change failed",
+                        message: failure,
+                        onClose: nil
+                    ) {
+                        Button("Retry") { store.retryNativeBrightnessRead(for: display) }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Backlight change failed. \(failure). Retry.")
+                }
             } header: {
                 sectionHeader("Brightness", help: HelpText.backlight, helpTitle: "Backlight")
             }
@@ -134,6 +145,9 @@ struct DisplayDetailView: View {
                 unifiedBrightnessRow
                 dimmingMethodRow
                 brightnessCaption
+                if let failure = store.ddcFailure(for: display, control: "brightness") {
+                    ddcFailureCard(failure, control: "brightness", title: "Brightness")
+                }
             } header: {
                 sectionHeader("Brightness", help: HelpText.ddc, helpTitle: "Monitor brightness (DDC/CI)")
             }
@@ -148,6 +162,9 @@ struct DisplayDetailView: View {
         if !display.isBuiltIn, store.canUseDDC(for: display) {
             Section {
                 contrastRow
+                if let failure = store.ddcFailure(for: display, control: "contrast") {
+                    ddcFailureCard(failure, control: "contrast", title: "Contrast")
+                }
             } header: {
                 sectionHeader("Contrast", help: HelpText.contrast, helpTitle: "Monitor contrast (DDC/CI)")
             }
@@ -176,6 +193,24 @@ struct DisplayDetailView: View {
                 .frame(width: (44 * zoomScale).rounded(), alignment: .trailing)
         }
         .padding(.vertical, 2)
+    }
+
+    private func ddcFailureCard(
+        _ failure: DDCWriteFailure,
+        control: String,
+        title: String
+    ) -> some View {
+        WarningCard(
+            title: "Couldn't apply \(title)",
+            message: "The requested value is saved. \(failure.message)",
+            onClose: nil
+        ) {
+            Button("Retry") { store.retryDDC(for: display, control: control) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(
+            "Couldn't apply \(title). The requested value is saved. \(failure.message). Retry."
+        )
     }
 
     /// The hero slider, driven by the unified brightness position — the same `MonitorSlider`
@@ -347,6 +382,9 @@ struct DisplayDetailView: View {
                 ) {
                     store.setHardwareVolume($0, for: display)
                 }
+                if let failure = store.ddcFailure(for: display, control: "volume") {
+                    ddcFailureCard(failure, control: "volume", title: "Volume")
+                }
             }
 
             if !store.displayHasDetectedAudio(display) {
@@ -403,8 +441,16 @@ struct DisplayDetailView: View {
     @ViewBuilder
     private var dimToBlackRows: some View {
         if [.hybrid, .softwareOnly].contains(store.brightnessControlKind(for: display)) {
-            advancedToggleRow("Allow dimming to black", isOn: displayBinding(\.dimToBlack))
+            advancedToggleRow("Allow dimming to black", isOn: dimToBlackBinding)
             advancedCaption("Lets the bottom of the Brightness slider go **fully black** instead of stopping at a dim, readable level. The slider and brightness keys still recover it.")
+        }
+    }
+
+    private var dimToBlackBinding: Binding<Bool> {
+        Binding {
+            displayPreferences.dimToBlack
+        } set: { isEnabled in
+            store.setDimToBlack(isEnabled, for: display)
         }
     }
 
@@ -422,40 +468,55 @@ struct DisplayDetailView: View {
     /// Automatic brightness/contrast on the day–night schedule.
     private var scheduleContent: some View {
         advancedGroup("Schedule — automatic", help: HelpText.schedule, helpTitle: "Scheduled brightness & contrast") {
+            if let minute = store.schedulePreviewMinute {
+                HStack(spacing: 8) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .foregroundStyle(.secondary)
+                    Text("Previewing \(MinuteFormatting.label(for: minute))")
+                        .zoomFont(.body, weight: .medium)
+                    Spacer(minLength: 8)
+                    Button("Reset") { store.clearSchedulePreview() }
+                }
+                .padding(.leading, advancedLeadingPad)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(
+                    "Previewing \(MinuteFormatting.label(for: minute)). Reset preview."
+                )
+            }
             if display.isBuiltIn, store.canUseNativeBrightness(display) {
                 // macOS already manages the built-in backlight (auto-brightness / ambient sensor);
                 // MonitorFlux doesn't schedule it, so it can't fight macOS or jump on launch.
                 advancedCaption("macOS manages the built-in brightness (auto-brightness), so it isn't scheduled. Scheduling applies to external monitors.")
             } else {
-                advancedToggleRow("Schedule brightness", isOn: scheduleBinding(\.scheduleBrightness), prominent: true, tint: .scheduleBrightness)
+                advancedToggleRow("Schedule brightness", isOn: scheduleToggleBinding(\.scheduleBrightness, control: .brightness), prominent: true, tint: .scheduleBrightness)
                 if displayPreferences.scheduleBrightness {
                     scheduleChart(
-                        dayValue: scheduleBinding(\.dayBrightness),
-                        sunsetValue: scheduleBinding(\.sunsetBrightness),
-                        nightValue: scheduleBinding(\.nightBrightness),
+                        dayValue: scheduleTargetBinding(\.dayBrightness),
+                        sunsetValue: scheduleTargetBinding(\.sunsetBrightness),
+                        nightValue: scheduleTargetBinding(\.nightBrightness),
                         accent: .scheduleBrightness,
                         name: "Brightness schedule curve"
                     )
-                    scheduleSliderRow(title: "Daytime brightness", keyPath: \.dayBrightness)
-                    scheduleSliderRow(title: "Sunset brightness", keyPath: \.sunsetBrightness)
-                    scheduleSliderRow(title: "Night brightness", keyPath: \.nightBrightness)
+                    scheduleSliderRow(title: "Daytime brightness", keyPath: \.dayBrightness, control: .brightness)
+                    scheduleSliderRow(title: "Sunset brightness", keyPath: \.sunsetBrightness, control: .brightness)
+                    scheduleSliderRow(title: "Night brightness", keyPath: \.nightBrightness, control: .brightness)
                 }
 
                 // Contrast is DDC-only, so a non-DDC monitor can't schedule it — hide the toggle
                 // rather than offer a control whose writes are silently dropped.
                 if !display.isBuiltIn, store.canUseDDC(for: display) {
-                    advancedToggleRow("Schedule contrast", isOn: scheduleBinding(\.scheduleContrast), prominent: true, tint: .scheduleContrast)
+                    advancedToggleRow("Schedule contrast", isOn: scheduleToggleBinding(\.scheduleContrast, control: .contrast), prominent: true, tint: .scheduleContrast)
                     if displayPreferences.scheduleContrast {
                         scheduleChart(
-                            dayValue: scheduleBinding(\.dayContrast),
-                            sunsetValue: scheduleBinding(\.sunsetContrast),
-                            nightValue: scheduleBinding(\.nightContrast),
+                            dayValue: scheduleTargetBinding(\.dayContrast),
+                            sunsetValue: scheduleTargetBinding(\.sunsetContrast),
+                            nightValue: scheduleTargetBinding(\.nightContrast),
                             accent: .scheduleContrast,
                             name: "Contrast schedule curve"
                         )
-                        scheduleSliderRow(title: "Daytime contrast", keyPath: \.dayContrast)
-                        scheduleSliderRow(title: "Sunset contrast", keyPath: \.sunsetContrast)
-                        scheduleSliderRow(title: "Night contrast", keyPath: \.nightContrast)
+                        scheduleSliderRow(title: "Daytime contrast", keyPath: \.dayContrast, control: .contrast)
+                        scheduleSliderRow(title: "Sunset contrast", keyPath: \.sunsetContrast, control: .contrast)
+                        scheduleSliderRow(title: "Night contrast", keyPath: \.nightContrast, control: .contrast)
                     }
                 }
 
@@ -637,11 +698,12 @@ struct DisplayDetailView: View {
         .padding(.bottom, 2)
     }
 
-    /// A slider row for a scheduled brightness/contrast day/night target. Re-applies the schedule
-    /// on change so edits take effect immediately, not at the next minute tick.
+    /// A slider row for a scheduled brightness/contrast day/night target. Re-applies that one
+    /// control's schedule on change so edits take effect immediately, not at the next minute tick.
     private func scheduleSliderRow(
         title: String,
-        keyPath: WritableKeyPath<DisplayPreferences, Int>
+        keyPath: WritableKeyPath<DisplayPreferences, Int>,
+        control: ScheduledHardware.Control
     ) -> some View {
         advancedSliderRow(
             title: title,
@@ -649,10 +711,7 @@ struct DisplayDetailView: View {
             value: displayPreferences[keyPath: keyPath],
             range: ControlRanges.hardwarePercent
         ) { newValue in
-            store.updateDisplayPreferences(for: display) { displayPreferences in
-                displayPreferences[keyPath: keyPath] = newValue
-            }
-            store.reapplySchedule(for: display)
+            store.setScheduledTarget(newValue, keyPath: keyPath, for: display)
         }
     }
 
@@ -664,18 +723,31 @@ struct DisplayDetailView: View {
             .padding(.leading, advancedLeadingPad)
     }
 
-    /// Like `displayBinding`, but re-applies the schedule after the change so toggling it on
-    /// (or editing a target) takes effect now instead of at the next minute tick.
-    private func scheduleBinding<Value>(
-        _ keyPath: WritableKeyPath<DisplayPreferences, Value>
-    ) -> Binding<Value> {
+    /// Like `displayBinding`, but re-applies `control`'s schedule after the change so toggling it
+    /// on (or dragging a chart handle) takes effect now instead of at the next minute tick. The
+    /// control is explicit because these are drag paths — re-applying the sibling control too
+    /// would send it a redundant DDC write on every tick.
+    private func scheduleToggleBinding(
+        _ keyPath: WritableKeyPath<DisplayPreferences, Bool>,
+        control: ScheduledHardware.Control
+    ) -> Binding<Bool> {
         Binding {
             displayPreferences[keyPath: keyPath]
         } set: { newValue in
-            store.updateDisplayPreferences(for: display) { displayPreferences in
-                displayPreferences[keyPath: keyPath] = newValue
-            }
-            store.reapplySchedule(for: display)
+            store.setHardwareScheduleEnabled(newValue, for: display, control: control)
+        }
+    }
+
+    /// Target edits are value-sensitive: planning without clearing emits only when the current
+    /// interpolated output actually changed. Editing Night at noon therefore preserves a manual
+    /// override, and drag ticks that round to the same integer are true no-ops.
+    private func scheduleTargetBinding(
+        _ keyPath: WritableKeyPath<DisplayPreferences, Int>
+    ) -> Binding<Int> {
+        Binding {
+            displayPreferences[keyPath: keyPath]
+        } set: { newValue in
+            store.setScheduledTarget(newValue, keyPath: keyPath, for: display)
         }
     }
 

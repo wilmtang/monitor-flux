@@ -327,12 +327,19 @@ final class PreferencesMigrationTests: XCTestCase {
         var preferences = AppPreferences()
         preferences.latitude = "not-a-number"
         preferences.longitude = "-122.3"
+        preferences.locationName = "Tokyo, Japan"
+        preferences.dismissedLocationMismatchKey = "Asia/Tokyo|America/Los_Angeles"
 
         let normalized = preferences.normalized()
 
-        // Either half being invalid falls the whole pair back to the shipped default.
+        // Either half being invalid falls the whole location back to a self-consistent default.
         XCTAssertEqual(normalized.latitude, AppPreferences.defaults.latitude)
         XCTAssertEqual(normalized.longitude, AppPreferences.defaults.longitude)
+        XCTAssertEqual(normalized.locationName, AppPreferences.defaults.locationName)
+        XCTAssertEqual(
+            normalized.dismissedLocationMismatchKey,
+            AppPreferences.defaults.dismissedLocationMismatchKey
+        )
     }
 
     func testNormalizedResetsOutOfRangeCoordinates() {
@@ -355,6 +362,42 @@ final class PreferencesMigrationTests: XCTestCase {
 
         XCTAssertEqual(normalized.latitude, "35.68")
         XCTAssertEqual(normalized.longitude, "139.69")
+    }
+
+    func testInvalidPinnedLocationResetsEntireProvenanceAndArmsRecovery() {
+        var preferences = AppPreferences.defaults
+        preferences.latitude = "999"
+        preferences.longitude = "12"
+        preferences.locationName = "Broken place"
+        preferences.locationTimeZoneID = "Asia/Tokyo"
+        preferences.locationFollowsDevice = false
+        preferences.dismissedLocationMismatchKey = "dismissed"
+
+        let normalized = preferences.normalized()
+
+        XCTAssertEqual(normalized.latitude, AppPreferences.defaults.latitude)
+        XCTAssertEqual(normalized.longitude, AppPreferences.defaults.longitude)
+        XCTAssertEqual(normalized.locationName, AppPreferences.defaults.locationName)
+        XCTAssertEqual(normalized.locationTimeZoneID, AppPreferences.defaults.locationTimeZoneID)
+        XCTAssertTrue(normalized.locationFollowsDevice)
+        XCTAssertTrue(normalized.dismissedLocationMismatchKey.isEmpty)
+        XCTAssertTrue(normalized.recoveredInvalidLocation)
+    }
+
+    func testValidPinnedLocationRetainsProvenance() {
+        var preferences = AppPreferences.defaults
+        preferences.latitude = "35.6762"
+        preferences.longitude = "139.6503"
+        preferences.locationName = "Tokyo, Japan"
+        preferences.locationTimeZoneID = "Asia/Tokyo"
+        preferences.locationFollowsDevice = false
+
+        let normalized = preferences.normalized()
+
+        XCTAssertEqual(normalized.locationName, "Tokyo, Japan")
+        XCTAssertEqual(normalized.locationTimeZoneID, "Asia/Tokyo")
+        XCTAssertFalse(normalized.locationFollowsDevice)
+        XCTAssertFalse(normalized.recoveredInvalidLocation)
     }
 
     func testLocationFieldsRoundTrip() throws {
@@ -469,5 +512,34 @@ final class PreferencesMigrationTests: XCTestCase {
 
         XCTAssertEqual(imported, prefs.normalized())
         XCTAssertThrowsError(try PreferencesStore.importData(Data("not json".utf8)))
+    }
+
+    func testUnsafeAndUnknownImportedShortcutsAreDisabledAndReported() throws {
+        var preferences = AppPreferences.defaults
+        preferences.hotkeys = [
+            HotKeyAction.brightnessUp.rawValue: .keyboard(
+                GlobalShortcut(keyCode: 11, carbonModifiers: 0)
+            ),
+            HotKeyAction.volumeUp.rawValue: .keyboard(
+                GlobalShortcut(keyCode: 999, carbonModifiers: 256)
+            ),
+            HotKeyAction.colorWarmer.rawValue: .media(MediaKeyShortcut(keyCode: 999)),
+            "notARealAction": .keyboard(GlobalShortcut(keyCode: 12, carbonModifiers: 256)),
+        ]
+
+        let normalized = preferences.normalized()
+
+        XCTAssertEqual(normalized.hotkeys[HotKeyAction.brightnessUp.rawValue], .disabled)
+        XCTAssertEqual(normalized.hotkeys[HotKeyAction.volumeUp.rawValue], .disabled)
+        XCTAssertEqual(normalized.hotkeys[HotKeyAction.colorWarmer.rawValue], .disabled)
+        XCTAssertNil(normalized.hotkeys["notARealAction"])
+        XCTAssertEqual(
+            Set(normalized.unsafeShortcutRecoveryActions),
+            [HotKeyAction.brightnessUp.rawValue, HotKeyAction.volumeUp.rawValue,
+             HotKeyAction.colorWarmer.rawValue, "unknown"]
+        )
+
+        let roundTrip = try PreferencesStore.importData(PreferencesStore.exportData(normalized))
+        XCTAssertEqual(roundTrip.unsafeShortcutRecoveryActions, normalized.unsafeShortcutRecoveryActions)
     }
 }

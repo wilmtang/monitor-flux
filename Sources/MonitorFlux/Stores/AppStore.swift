@@ -28,13 +28,23 @@ final class AppStore: ObservableObject {
             // this dozens of times a second; doing a synchronous save + full gamma pass on
             // every tick is what made the controls feel laggy next to MonitorControl.
             schedulePreferencesSave()
-            // Leaving the clock schedule (to Manual/Off, or Warmth off) ends any scrub preview —
-            // there's no live schedule left to preview.
+            // Remember the mode to come back to when warmth is switched off and on again, so a
+            // Fixed user isn't silently converted to Automatic by the General toggle.
+            if preferences.colorMode != .off {
+                lastNonOffColorMode = preferences.colorMode
+            }
+            // *Leaving* the clock schedule (to Fixed/Off) ends any scrub preview — there's no live
+            // warmth schedule left to preview. The transition-not-state rule is the pure, tested
+            // `SchedulePreview.endsPreview`; see there for why a bare `colorMode != .clock` was wrong.
             let endPreview = schedulePreviewMinute != nil
-                && preferences.colorMode != .clock
+                && SchedulePreview.endsPreview(
+                    previousMode: oldValue.colorMode,
+                    newMode: preferences.colorMode
+                )
             if endPreview {
                 schedulePreviewMinute = nil
             }
+            let endedHardwarePreview = endPreview ? hardwarePreviewJournal.end() : [:]
             if oldValue.colorSignature != preferences.colorSignature {
                 reconcileColor()
                 // The per-display software-brightness value (gammaBrightness) is part of the
@@ -46,13 +56,20 @@ final class AppStore: ObservableObject {
             // re-apply them now — not up to a minute later at the next timer tick. Per-display
             // target edits already re-apply through `reapplySchedule`; this covers the shared times.
             if oldValue.timelineSignature != preferences.timelineSignature {
-                applyScheduledHardware(automatic: false)
+                if schedulePreviewMinute != nil {
+                    rebaseHardwarePreviewAndReapply()
+                } else {
+                    applyScheduledHardware(
+                        automatic: false,
+                        timelineRevisionPolicy: .synchronizeWhenTargetUnchanged
+                    )
+                }
             }
             if endPreview {
                 // Restore the now scheduled brightness/contrast the preview overrode, deferred so
                 // the restore's hardware writes don't re-enter this didSet.
                 DispatchQueue.main.async { [weak self] in
-                    self?.restoreScheduledHardwareAfterPreview()
+                    self?.restoreHardwarePreview(endedHardwarePreview)
                 }
             }
         }
@@ -64,6 +81,8 @@ final class AppStore: ObservableObject {
     @Published private(set) var schedulePreviewMinute: Int?
     @Published private(set) var colorMessage = "Off"
     @Published private(set) var ddcMessage = "DDC idle"
+    @Published private(set) var ddcWriteFailures: [DDCWriteKey: DDCWriteFailure] = [:]
+    @Published private(set) var corruptPreferencesRecovery: PreferencesStore.CorruptRecovery?
     @Published private(set) var loginItemMessage = LoginItemService.statusLabel()
     /// True for a dev build that LaunchServices doesn't know as installed, so the login item
     /// can't register — drives the explanatory caption in General.
@@ -80,6 +99,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var accessibilityTrusted = false
     /// Cached real backlight level (0...1) per display that supports DisplayServices.
     @Published private(set) var nativeBrightness: [CGDirectDisplayID: Double] = [:]
+    @Published private(set) var nativeBrightnessFailures: [CGDirectDisplayID: String] = [:]
     /// Displays that expose an audio output (monitor speakers). Drives whether the DDC
     /// volume slider is shown — a speakerless monitor gets no volume control.
     @Published private(set) var displaysWithAudio: Set<CGDirectDisplayID> = []
@@ -90,6 +110,7 @@ final class AppStore: ObservableObject {
     /// Custom-shortcut actions whose combo another app already owns, so they couldn't be
     /// registered. Surfaced as a warning next to the recorder.
     @Published private(set) var hotkeyConflicts: Set<HotKeyAction> = []
+    @Published private(set) var hotkeyConflictMessages: [HotKeyAction: String] = [:]
     /// True when any action has a `.media(...)` binding but `keyboardControlEnabled` is off.
     var hasInactiveMediaBindings: Bool {
         !preferences.keyboardControlEnabled
@@ -119,15 +140,17 @@ final class AppStore: ObservableObject {
     /// state. Every preferences save is skipped; `WindowCoordinator` applies the same contract to
     /// AppKit frame autosave, which otherwise writes around this store.
     let persistenceSuppressed: Bool
+    private let shortcutWarningDemo: String?
 
     let locationService = LocationService()
     let keyboardService = KeyboardControlService()
     private let displayService = DisplayService()
     private let ddcBackend = HardwareDDCBackend()
-    private let nativeBrightnessBackend = NativeBrightnessBackend()
+    private let nativeBrightnessBackend: any NativeBrightnessControlling
     private let audioCapabilityService = AudioCapabilityService()
     private let osd = OSDController()
     private let hotKeyCenter = HotKeyCenter()
+    private let shortcutRecordingSession = ShortcutRecordingSession()
     private let gammaService = GammaTemperatureService()
     /// Software dimming for AirPlay/virtual displays, which ignore gamma (see `ShadeController`).
     private let shadeController = ShadeController()
@@ -141,14 +164,20 @@ final class AppStore: ObservableObject {
     /// the scheduled target changes, so a manual adjustment between phase transitions sticks
     /// (f.lux-style) instead of being snapped back on the next tick. See `ScheduledHardware`.
     private var scheduledHardwareState = ScheduledHardware.State()
-    /// Serializes the actual I2C writes so a throttled drag can't overlap two writes to
-    /// the same bus. `.userInitiated` keeps the monitor responsive during a drag.
-    private let ddcQueue = DispatchQueue(label: "app.monitorflux.ddc", qos: .userInitiated)
+    private var hardwarePreviewJournal = HardwarePreviewJournal()
     /// Caches the one-time off-main parse of the offline place index; see `loadedPlaceIndex()`.
     private var placeIndexTask: Task<PlaceIndex, Never>?
     private var pendingPreferencesSave: DispatchWorkItem?
     private var pendingDDCMessage: DispatchWorkItem?
+    private var ddcWriteJournal = DDCWriteJournal()
     private var displayRefreshGeneration = 0
+    private var topologyGeneration = 0
+    private var topologyRefreshRevision = 0
+    private var topologyIsSettling = false
+    /// Native backlight has no persisted desired value. If the user moves it during the display
+    /// barrier, retain the intent by stable key and replay it only if that owner survives settle.
+    private var pendingNativeBrightness: [String: Double] = [:]
+    private var pendingGammaRestore = false
     private var locationMismatchGeneration = 0
     /// While a screen wake is settling, display callbacks extend the wake quiet period instead
     /// of replacing it with the shorter hotplug debounce.
@@ -167,6 +196,10 @@ final class AppStore: ObservableObject {
     /// reconcile re-writes our table, and the next check is clean — resetting the streak. A
     /// persistent foreign writer re-dirties between writes and still trips it across checks.
     private var gammaConflictStreak = 0
+    /// The warmth mode to restore when General's "Enable warmth" is switched back on — so
+    /// Fixed → off → on returns to Fixed instead of silently becoming Automatic. Session-only
+    /// on purpose: `colorMode` stays the single persisted source of truth for warmth.
+    private var lastNonOffColorMode: ColorMode = .clock
     private var cancellables = Set<AnyCancellable>()
 
     /// Observers for an in-flight Dock-transition smoothing pass — the `.regular`→`.accessory`
@@ -174,11 +207,39 @@ final class AppStore: ObservableObject {
     /// (see `promoteInAppSwitcher`); non-empty means a pass is active.
     private var dockTransitionSmoothing = Set<AnyCancellable>()
 
-    init() {
+    init(nativeBrightnessBackend: any NativeBrightnessControlling = NativeBrightnessBackend()) {
+        self.nativeBrightnessBackend = nativeBrightnessBackend
         let environment = ProcessInfo.processInfo.environment
         safeMode = environment["MONITORFLUX_SAFE_MODE"] == "1"
         persistenceSuppressed = LaunchEnvironment.suppressesPersistence(environment)
-        preferences = PreferencesStore.load().normalized()
+        shortcutWarningDemo = environment["MONITORFLUX_SHORTCUT_WARNING_DEMO"]
+        let preferencesLoad = PreferencesStore.load()
+        preferences = preferencesLoad.preferences.normalized()
+        corruptPreferencesRecovery = preferencesLoad.corruptRecovery
+        if environment["MONITORFLUX_CORRUPT_PREFERENCES_DEMO"] == "1" {
+            corruptPreferencesRecovery = PreferencesStore.CorruptRecovery(
+                identifier: "safe-mode-demo",
+                data: Data("{ invalid safe-mode fixture".utf8)
+            )
+        }
+        if environment["MONITORFLUX_LOCATION_RECOVERY_DEMO"] == "1" {
+            preferences.scheduleSource = .solar
+            preferences.recoveredInvalidLocation = true
+            preferences.locationFollowsDevice = false
+        }
+        switch shortcutWarningDemo {
+        case "unsafe":
+            preferences.unsafeShortcutRecoveryActions = [HotKeyAction.brightnessUp.rawValue]
+        case "internal":
+            let duplicate = GlobalShortcut(keyCode: 11, carbonModifiers: 256)
+            preferences.hotkeys[HotKeyAction.brightnessUp.rawValue] = .keyboard(duplicate)
+            preferences.hotkeys[HotKeyAction.contrastUp.rawValue] = .keyboard(duplicate)
+        default:
+            break
+        }
+        // Seed the restore-on-re-enable mode explicitly: property observers don't run during
+        // initialization, so the `preferences` didSet that normally maintains this hasn't fired.
+        lastNonOffColorMode = preferences.colorMode == .off ? .clock : preferences.colorMode
         // Test hook: `MONITORFLUX_ZOOM_STEP=N` opens the window at a given zoom step
         // (0…8) without persisting it, so a screenshot run can verify zoom rendering
         // at a non-default scale. In-memory only; the saved preference is untouched.
@@ -200,6 +261,42 @@ final class AppStore: ObservableObject {
             }
         }
         refreshDisplays()
+        if let demo = environment["MONITORFLUX_NATIVE_BRIGHTNESS_FAILURE_DEMO"],
+           let builtIn = displays.first(where: { $0.isBuiltIn }) {
+            setNativeBrightnessFailure(
+                demo == "read"
+                    ? "The backlight rejected the change. The current hardware level was restored."
+                    : "The backlight rejected the change and could not be read. The last accepted level is still shown.",
+                displayID: builtIn.id
+            )
+        }
+        if let control = environment["MONITORFLUX_DDC_FAILURE_DEMO"],
+           let external = displays.first(where: { !$0.isBuiltIn && !$0.isVirtual }),
+           let connection = currentDDCConnection(for: external) {
+            let key = DDCWriteKey(connection: connection, control: control)
+            _ = ddcWriteJournal.complete(
+                key: key,
+                desiredValue: 65,
+                completion: .failed("The display did not accept the command.")
+            )
+            ddcWriteFailures = ddcWriteJournal.failures
+        }
+        if environment["MONITORFLUX_HARDWARE_PREVIEW_DEMO"] == "1" {
+            // The display pane deliberately clears any stale preview in `onAppear`. Seed this
+            // screenshot fixture after that lifecycle reset so it exercises the visible active
+            // state rather than being immediately (and correctly) canceled.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard let self,
+                      let external = self.displays.first(where: { !$0.isBuiltIn && !$0.isVirtual })
+                else { return }
+                self.updateDisplayPreferences(for: external) { displayPreferences in
+                    displayPreferences.scheduleBrightness = true
+                    displayPreferences.scheduleContrast = true
+                }
+                self.previewScheduleColor(atMinute: 22 * 60, adoptClockMode: false)
+            }
+        }
         startTimer()
         reconcileFollowTimer()
 
@@ -227,6 +324,25 @@ final class AppStore: ObservableObject {
             .sink { [weak self] _ in
                 self?.refreshAccessibilityStatus()
             }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+            .sink { [weak self] _ in
+                self?.cancelShortcutRecording()
+            }
+            .store(in: &cancellables)
+
+        // Sleep is a hardware-write barrier, not merely a delayed wake refresh: timers and direct
+        // controls may still fire while the system is transitioning. Invalidate routes before the
+        // displays disappear, then keep the barrier held until the settled wake reconcile.
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.beginTopologySettlement() }
+            .store(in: &cancellables)
+
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.beginTopologySettlement() }
             .store(in: &cancellables)
 
         // System wake refreshes the native-backlight cache immediately, then lets WindowServer's
@@ -273,6 +389,7 @@ final class AppStore: ObservableObject {
         // Catch "launched after landing": the zone-change notification only helps a running
         // instance, so evaluate the traveling hint once per launch too.
         refreshLocationMismatch()
+        resolveStoredLocationTimeZoneIfNeeded()
 
         // End any schedule-curve preview when the settings window loses key focus — switching
         // apps, clicking another window, or closing it — so a temporary preview never strands the
@@ -283,6 +400,7 @@ final class AppStore: ObservableObject {
                     return
                 }
                 self.clearSchedulePreview()
+                self.cancelShortcutRecording()
             }
             .store(in: &cancellables)
 
@@ -305,6 +423,7 @@ final class AppStore: ObservableObject {
                 guard let self, (notification.object as? NSWindow) === self.windows.mainWindow else {
                     return
                 }
+                self.cancelShortcutRecording()
                 DispatchQueue.main.async { self.refreshActivationPolicy() }
             }
             .store(in: &cancellables)
@@ -338,6 +457,7 @@ final class AppStore: ObservableObject {
     /// one per display). Debounce so the display list rebuilds once after the layout settles.
     /// A callback during wake must extend, never shorten, the longer wake quiet period.
     func scheduleDisplayRefresh(afterWake: Bool = false) {
+        beginTopologySettlement()
         if afterWake {
             wakeRefreshPending = true
             if !gammaConflictDetected {
@@ -369,7 +489,8 @@ final class AppStore: ObservableObject {
             latitude: latitude,
             longitude: longitude,
             date: Date(),
-            timeZone: Calendar.current.timeZone
+            locationTimeZone: TimeZone(identifier: preferences.locationTimeZoneID) ?? .current,
+            outputTimeZone: .current
         )
     }
 
@@ -409,6 +530,9 @@ final class AppStore: ObservableObject {
         guard latitude != preferences.latitude || longitude != preferences.longitude else {
             // Same place as stored: keep its name, but the hint may still need re-checking
             // (the system zone can have changed since the last evaluation).
+            if preferences.recoveredInvalidLocation {
+                updateGlobalPreferences { $0.recoveredInvalidLocation = false }
+            }
             refreshLocationMismatch()
             return
         }
@@ -416,6 +540,8 @@ final class AppStore: ObservableObject {
             preferences.latitude = latitude
             preferences.longitude = longitude
             preferences.locationName = "" // the row shows coordinates until the naming below lands
+            preferences.locationTimeZoneID = ""
+            preferences.recoveredInvalidLocation = false
         }
         nameStoredLocation()
         refreshLocationMismatch()
@@ -429,8 +555,10 @@ final class AppStore: ObservableObject {
             preferences.latitude = String(format: "%.4f", place.latitude)
             preferences.longitude = String(format: "%.4f", place.longitude)
             preferences.locationName = place.displayName
+            preferences.locationTimeZoneID = place.timeZoneID
             preferences.locationFollowsDevice = false
             preferences.dismissedLocationMismatchKey = ""
+            preferences.recoveredInvalidLocation = false
         }
         // The place itself stays out of the log (it's the user's location); the event is
         // enough to explain a schedule change in a bug report.
@@ -471,8 +599,36 @@ final class AppStore: ObservableObject {
                   self.preferences.longitude == longitude,
                   self.preferences.locationFollowsDevice
             else { return }
-            self.updateGlobalPreferences { $0.locationName = place.displayName }
+            self.updateGlobalPreferences {
+                $0.locationName = place.displayName
+                $0.locationTimeZoneID = place.timeZoneID
+            }
         }
+    }
+
+    /// Legacy preferences predate persisted place zones. Resolve the nearest offline place once;
+    /// a generation/value check prevents a late result from overwriting a newer user selection.
+    private func resolveStoredLocationTimeZoneIfNeeded() {
+        guard preferences.locationTimeZoneID.isEmpty,
+              let latitude = Double(preferences.latitude),
+              let longitude = Double(preferences.longitude)
+        else { return }
+        let originalLatitude = preferences.latitude
+        let originalLongitude = preferences.longitude
+        Task { [weak self] in
+            guard let self else { return }
+            let index = await self.loadedPlaceIndex()
+            guard self.preferences.latitude == originalLatitude,
+                  self.preferences.longitude == originalLongitude,
+                  self.preferences.locationTimeZoneID.isEmpty,
+                  let zone = index.timeZoneID(nearLatitude: latitude, longitude: longitude)
+            else { return }
+            self.updateGlobalPreferences { $0.locationTimeZoneID = zone }
+        }
+    }
+
+    func dismissInvalidLocationRecovery() {
+        updateGlobalPreferences { $0.recoveredInvalidLocation = false }
     }
 
     /// Re-evaluate the traveling hint (system clock zone vs the schedule's place zone).
@@ -548,24 +704,60 @@ final class AppStore: ObservableObject {
     }
 
     func refreshDisplays() {
+        beginTopologySettlement()
+        topologyRefreshRevision += 1
+        let refreshRevision = topologyRefreshRevision
         // A display change (or the Refresh button) ends any schedule preview, so the user isn't
-        // stranded on a previewed color or brightness. The reconcile + schedule below re-apply the
-        // live values; clearing lastScheduled forces the scheduled brightness/contrast back over
-        // whatever the preview last wrote.
+        // stranded on a previewed color or brightness.
         if schedulePreviewMinute != nil {
             schedulePreviewMinute = nil
-            scheduledHardwareState = ScheduledHardware.State()
         }
+        // A wake/reconnect can reset a monitor while preserving its CGDirectDisplayID. Forget all
+        // "already applied" targets so the schedule below really re-sends brightness/contrast;
+        // restoreHardwareSettings deliberately skips scheduled controls, so retaining this state
+        // would leave them out of sync indefinitely when the numeric target had not changed.
+        scheduledHardwareState.clearAll()
         // The display layout may have changed; cached DDC service handles can be stale.
         ddcBackend.invalidateServiceCache()
         displays = displayService.listDisplays() + mockDisplaySpecs.map(\.display)
         // Display IDs churn across reconfiguration; drop the follow offsets and let the next
         // follow pass re-adopt every follower at its current level (no writes, no jumps).
         builtInFollowOffsets = [:]
-        pruneDisplayKeyedState()
         refreshNativeBrightness()
         refreshAudioCapability()
         refreshDDCCapability()
+        // A backend call that entered before the barrier cannot be canceled. Keep generation N+1
+        // non-authoritative until the globally serial executor quiesces; its old completion is
+        // ignored, then the one settled reconcile below owns all replay.
+        ddcWriteScheduler.whenIdle { [weak self] in
+            self?.finishTopologyRefresh(revision: refreshRevision)
+        }
+    }
+
+    private func beginTopologySettlement() {
+        guard !topologyIsSettling else { return }
+        topologyIsSettling = true
+        topologyGeneration += 1
+        ddcWriteScheduler.replaceValidConnections([])
+        if schedulePreviewMinute != nil {
+            schedulePreviewMinute = nil
+            _ = hardwarePreviewJournal.end()
+        }
+        if ddcWriteJournal.clearForTopologyChange() {
+            ddcWriteFailures = [:]
+        }
+    }
+
+    private func finishTopologyRefresh(revision: Int) {
+        guard topologyIsSettling, topologyRefreshRevision == revision else { return }
+        let connections = Set(displays.filter(\.isDDCTransportEligible).map(ddcConnectionToken))
+        ddcWriteScheduler.replaceValidConnections(connections)
+        topologyIsSettling = false
+
+        // Bind captured LUT baselines to physical/profile owners before any read-back or write.
+        // `CGDirectDisplayID` is a recyclable route, so retaining its old journal across an
+        // A→B dock/KVM replacement could otherwise apply A's calibration to B.
+        gammaService.reconcileDisplayOwnership(displays: displays)
         // The non-drag entry point for conflict detection (reconcileColor no longer does it). Runs
         // before the re-apply below so it reads the on-screen LUT, not the one we're about to write.
         refreshGammaConflictState()
@@ -583,25 +775,16 @@ final class AppStore: ObservableObject {
         // Match shade overlays to the current AirPlay/virtual displays (and drop any for
         // displays that just disconnected).
         reconcileShades()
-    }
 
-    /// Drop per-display bookkeeping for monitors that are no longer connected. Most display-keyed
-    /// caches (`nativeBrightness`, `ddcCapableByID`, `displaysWithAudio`) are rebuilt wholesale on
-    /// each refresh and the gamma service prunes its own, but the schedule's last-written targets and
-    /// the DDC throttle timestamps are only ever touched for *live* displays — so a monitor that
-    /// comes and goes leaves a stale entry behind. Each is a few bytes and `CGDirectDisplayID`s are
-    /// reused, so the growth is tiny, but it's unbounded over a long uptime; prune on every change.
-    private func pruneDisplayKeyedState() {
-        let liveIDs = Set(displays.map(\.id))
-        scheduledHardwareState.retainOnly(liveIDs)
-        // The DDC throttle's keys are "<displayID>.<control>"; keep only live ones.
-        ddcWriteScheduler.retainOnly { key in
-            guard let idText = key.split(separator: ".").first,
-                  let id = CGDirectDisplayID(idText)
-            else {
-                return false
-            }
-            return liveIDs.contains(id)
+        let nativeReplay = pendingNativeBrightness
+        pendingNativeBrightness.removeAll()
+        for (persistentKey, value) in nativeReplay {
+            guard let display = displays.first(where: { $0.key == persistentKey }) else { continue }
+            setNativeBrightness(value, for: display)
+        }
+        if pendingGammaRestore {
+            pendingGammaRestore = false
+            restoreColorTables()
         }
     }
 
@@ -609,7 +792,7 @@ final class AppStore: ObservableObject {
     /// These displays ignore gamma, so this is their only working brightness path. Independent of
     /// the Warmth master — a shade is plain dimming, not a color change.
     private func reconcileShades() {
-        guard !safeMode else {
+        guard !safeMode, !topologyIsSettling else {
             shadeController.removeAll()
             return
         }
@@ -681,7 +864,7 @@ final class AppStore: ObservableObject {
         ddcCapableByID = map
     }
 
-    /// Dev/test hook: `MONITORFLUX_FAKE_DISPLAYS=N` injects up to 4 mock external monitors so the
+    /// Dev/test hook: `MONITORFLUX_FAKE_DISPLAYS=N` injects up to 24 mock external monitors so the
     /// popup's multi-card behaviour (drag-to-reorder, tap-to-open) and the per-display control
     /// paths can be exercised on a machine with only the built-in panel. The mocks cover each
     /// brightness path: even index = DDC-capable, odd index = non-DDC (gamma software dimming),
@@ -693,7 +876,7 @@ final class AppStore: ObservableObject {
               let count = Int(raw), count > 0 else {
             return []
         }
-        return (0..<min(count, 4)).map { index in
+        return (0..<min(count, 24)).map { index in
             let isVirtual = index == 2
             let capable = !isVirtual && index % 2 == 0
             let label = isVirtual ? "Mock AirPlay" : (capable ? "Mock DDC" : "Mock non-DDC")
@@ -735,15 +918,64 @@ final class AppStore: ObservableObject {
 
     func setNativeBrightness(_ value01: Double, for display: DisplayInfo) {
         let clamped = value01.clamped(to: 0...1)
-        nativeBrightness[display.id] = clamped
-        guard !safeMode else {
+        guard !topologyIsSettling else {
+            pendingNativeBrightness[display.key] = clamped
             return
         }
-        nativeBrightnessBackend.setBrightness(Float(clamped), for: display.id)
-        // Our own built-in slider/hotkey is a live drag — follow it now, not at the next
-        // poll. User-driven, so the pass logs at .debug (drag frequency).
-        if display.isBuiltIn {
-            applyBuiltInFollow(automatic: false)
+        if safeMode {
+            // Explicit simulation only: safe mode never calls DisplayServices and never fans the
+            // synthetic level out to real follower monitors.
+            nativeBrightness[display.id] = clamped
+            setNativeBrightnessFailure(nil, displayID: display.id)
+            return
+        }
+        switch NativeBrightnessWrite.perform(
+            requested: clamped,
+            displayID: display.id,
+            backend: nativeBrightnessBackend
+        ) {
+        case .accepted(let accepted):
+            nativeBrightness[display.id] = accepted
+            setNativeBrightnessFailure(nil, displayID: display.id)
+            // Our own built-in slider/hotkey is a live drag — follow it now, but only after the
+            // setter accepted the level. A rejected request must never drive real DDC followers.
+            if display.isBuiltIn {
+                applyBuiltInFollow(automatic: false)
+            }
+        case .rejected(let observed):
+            if let observed {
+                nativeBrightness[display.id] = observed
+            }
+            setNativeBrightnessFailure(observed == nil
+                ? "The backlight rejected the change and could not be read. The last accepted level is still shown."
+                : "The backlight rejected the change. The current hardware level was restored.",
+                displayID: display.id
+            )
+            AppLog.gamma.error("Native brightness write failed on \(display.name, privacy: .public)")
+        }
+    }
+
+    func retryNativeBrightnessRead(for display: DisplayInfo) {
+        guard !safeMode else {
+            setNativeBrightnessFailure(nil, displayID: display.id)
+            return
+        }
+        guard let observed = nativeBrightnessBackend.brightness(of: display.id) else {
+            setNativeBrightnessFailure(
+                "The backlight still could not be read. The last accepted level is still shown.",
+                displayID: display.id
+            )
+            return
+        }
+        nativeBrightness[display.id] = Double(observed)
+        setNativeBrightnessFailure(nil, displayID: display.id)
+    }
+
+    private func setNativeBrightnessFailure(_ message: String?, displayID: CGDirectDisplayID) {
+        var next = nativeBrightnessFailures
+        next[displayID] = message
+        if next != nativeBrightnessFailures {
+            nativeBrightnessFailures = next
         }
     }
 
@@ -756,6 +988,7 @@ final class AppStore: ObservableObject {
         for display in displays where nativeBrightnessBackend.canControl(display.id) {
             if let value = nativeBrightnessBackend.brightness(of: display.id) {
                 levels[display.id] = Double(value)
+                setNativeBrightnessFailure(nil, displayID: display.id)
             }
         }
         // Skip the no-op publish: this runs on every popup open / window focus, and an
@@ -779,7 +1012,7 @@ final class AppStore: ObservableObject {
     ///   so an on-its-own change lands in a bug report); false when our own built-in slider or
     ///   hotkey triggered the pass (drag frequency — log at `.debug`).
     private func applyBuiltInFollow(automatic: Bool) {
-        guard preferences.followBuiltInBrightness else {
+        guard preferences.followBuiltInBrightness, !topologyIsSettling else {
             return
         }
         let plan = BuiltInBrightnessFollow.plan(
@@ -849,6 +1082,7 @@ final class AppStore: ObservableObject {
     }
 
     func setDimmingMode(_ mode: DimmingMode, for display: DisplayInfo) {
+        clearSchedulePreview()
         updateDisplayPreferences(for: display) { displayPreferences in
             displayPreferences.dimmingMode = mode
             // Hardware-only means the image isn't darkened in software: clear any software
@@ -858,6 +1092,27 @@ final class AppStore: ObservableObject {
                 displayPreferences.gammaBrightness = max(displayPreferences.gammaBrightness, 100)
             }
         }
+        reapplyScheduledBrightnessAfterRoutingChange(for: display)
+    }
+
+    /// Change the software floor and immediately re-split an active scheduled target. The target
+    /// itself does not change, so the schedule planner would otherwise suppress the write and keep
+    /// using the old floor until the next phase transition.
+    func setDimToBlack(_ isEnabled: Bool, for display: DisplayInfo) {
+        clearSchedulePreview()
+        updateDisplayPreferences(for: display) { displayPreferences in
+            let isDisabling = displayPreferences.dimToBlack && !isEnabled
+            displayPreferences.dimToBlack = isEnabled
+            // Turning the escape hatch back off is a safety transition, not just a mapping
+            // preference. An unscheduled display may already be physically black; lift its
+            // software component now so the newly advertised 15% floor is true on screen.
+            if isDisabling, !displayPreferences.scheduleBrightness {
+                displayPreferences.gammaBrightness = HybridBrightness.restoredSafeGamma(
+                    displayPreferences.gammaBrightness
+                )
+            }
+        }
+        reapplyScheduledBrightnessAfterRoutingChange(for: display)
     }
 
     /// The software floor (percent) for a display's unified brightness control.
@@ -994,19 +1249,21 @@ final class AppStore: ObservableObject {
         preferences = normalized
     }
 
+    @discardableResult
     func updateDisplayPreferences(
         for display: DisplayInfo,
         _ update: (inout DisplayPreferences) -> Void
-    ) {
+    ) -> Bool {
         var next = preferences
         var displayPreferences = next.displayPreferences[display.key, default: DisplayPreferences()]
         update(&displayPreferences)
         next.displayPreferences[display.key] = displayPreferences.normalized()
         let normalized = next.normalized()
         guard normalized != preferences else {
-            return
+            return false
         }
         preferences = normalized
+        return true
     }
 
     /// Persist preferences shortly after the last change rather than on every mutation, so
@@ -1039,11 +1296,38 @@ final class AppStore: ObservableObject {
         try PreferencesStore.exportData(preferences)
     }
 
+    func originalCorruptPreferencesData() -> Data? {
+        corruptPreferencesRecovery?.data
+    }
+
+    func keepDefaultsAfterCorruptPreferences() {
+        guard let recovery = corruptPreferencesRecovery else {
+            return
+        }
+        if !persistenceSuppressed {
+            PreferencesStore.save(preferences)
+            PreferencesStore.resolveCorruptRecovery(identifier: recovery.identifier)
+        }
+        corruptPreferencesRecovery = nil
+    }
+
     /// Returns false only when macOS rejected the imported login-item change; all other
     /// preferences are still applied.
     func importPreferences(from data: Data) throws -> Bool {
-        let imported = try PreferencesStore.importData(data)
+        let recovery = corruptPreferencesRecovery
+        let imported: AppPreferences
+        if persistenceSuppressed {
+            imported = try PreferencesStore.importData(data)
+        } else {
+            imported = try PreferencesStore.importData(
+                data,
+                resolvingCorruptRecovery: recovery?.identifier
+            )
+        }
         applyReplacementPreferences(imported)
+        if recovery != nil {
+            corruptPreferencesRecovery = nil
+        }
         return preferences.startAtLogin == imported.startAtLogin
     }
 
@@ -1335,6 +1619,47 @@ final class AppStore: ObservableObject {
         reconcileFollowTimer()
     }
 
+    /// General's one-switch warmth on/off. Off is always `.off`; on restores the mode warmth was
+    /// last in (`lastNonOffColorMode`) rather than always snapping to Automatic — the caption
+    /// calls this "the same state as Off vs Fixed / Automatic", so a Fixed user must get Fixed
+    /// back after an off/on round trip.
+    func setWarmthEnabled(_ isEnabled: Bool) {
+        let restored = lastNonOffColorMode
+        updateGlobalPreferences { preferences in
+            preferences.colorMode = isEnabled ? restored : .off
+        }
+    }
+
+    /// Claim the media-key tap for a shortcut recorder: while armed, media keys are routed to
+    /// `onRecord` and swallowed instead of firing their bound action, so an already-assigned
+    /// combo can be reassigned (the tap sits ahead of every app, including our own monitors).
+    func beginRecordingShortcut(
+        onCancel: @escaping () -> Void,
+        onRecord: @escaping (MediaKeyShortcut) -> Void
+    ) -> ShortcutRecordingSession.Token {
+        let token = shortcutRecordingSession.begin(cancel: onCancel)
+        // Carbon registrations would fire the old action before the app-local recorder sees the
+        // key. Suspend all of them for the exclusive session; media dispatch is claimed below.
+        _ = hotKeyCenter.update([:])
+        keyboardService.onRecordShortcut = { [weak self] media in
+            guard let self, self.shortcutRecordingSession.owns(token) else { return }
+            onRecord(media)
+        }
+        return token
+    }
+
+    func endRecordingShortcut(_ token: ShortcutRecordingSession.Token) {
+        guard shortcutRecordingSession.end(token) else { return }
+        keyboardService.onRecordShortcut = nil
+        refreshHotKeys()
+    }
+
+    func cancelShortcutRecording() {
+        guard shortcutRecordingSession.cancel() else { return }
+        keyboardService.onRecordShortcut = nil
+        refreshHotKeys()
+    }
+
     func setContrastSyncAcrossDisplays(_ isEnabled: Bool) {
         updateGlobalPreferences { preferences in
             preferences.syncContrastAcrossDisplays = isEnabled
@@ -1437,7 +1762,9 @@ final class AppStore: ObservableObject {
         }
         let next = (unifiedBrightness(for: display) + Double(delta) / 100.0).clamped(to: 0...1)
         setUnifiedBrightness(next, for: display)
-        osd.show(.brightness, fraction: next, onDisplay: display.id)
+        // Native-backlight rejection can synchronously restore a re-read/last-accepted value.
+        // Show that authoritative position, never the failed request.
+        osd.show(.brightness, fraction: unifiedBrightness(for: display), onDisplay: display.id)
         return true
     }
 
@@ -1530,8 +1857,13 @@ final class AppStore: ObservableObject {
     func setHotkey(_ shortcut: ShortcutBinding?, for action: HotKeyAction) {
         updateGlobalPreferences { preferences in
             preferences.hotkeys[action.rawValue] = shortcut
+            preferences.unsafeShortcutRecoveryActions.removeAll { $0 == action.rawValue }
         }
         refreshHotKeys()
+    }
+
+    func dismissUnsafeShortcutRecovery() {
+        updateGlobalPreferences { $0.unsafeShortcutRecoveryActions = [] }
     }
 
     /// Turn the small-step (⌥) shortcut variants on or off and re-register bindings — off
@@ -1544,9 +1876,8 @@ final class AppStore: ObservableObject {
     }
 
     private func refreshHotKeys() {
-        guard !safeMode else {
-            hotkeyConflicts = []
-            keyboardService.mediaBindings = [:]
+        if shortcutRecordingSession.hasActiveOwner {
+            _ = hotKeyCenter.update([:])
             return
         }
         // The resolution rules (defaults vs. customs, `.disabled`, the fine-adjustments gate)
@@ -1555,10 +1886,24 @@ final class AppStore: ObservableObject {
             bindings: preferences.hotkeys,
             fineAdjustmentsEnabled: preferences.fineAdjustmentsEnabled
         )
-        // Both kinds of collision surface through the same recorder warning: a Carbon combo
-        // another app already owns (register fails), and a media combo two actions share.
-        hotkeyConflicts = hotKeyCenter.update(maps.carbon).union(maps.mediaConflicts)
-        keyboardService.mediaBindings = maps.media
+        let externalConflicts: Set<HotKeyAction>
+        if shortcutWarningDemo == "external" {
+            externalConflicts = [.brightnessUp]
+            _ = hotKeyCenter.update([:])
+        } else if safeMode {
+            externalConflicts = []
+            _ = hotKeyCenter.update([:])
+        } else {
+            externalConflicts = hotKeyCenter.update(maps.carbon)
+        }
+        let internalConflicts = Set(maps.internalConflictPartners.keys)
+        hotkeyConflicts = externalConflicts.union(internalConflicts).union(maps.invalidActions)
+        hotkeyConflictMessages = HotkeyConflictPresentation.messages(
+            external: externalConflicts,
+            internalPartners: maps.internalConflictPartners,
+            invalid: maps.invalidActions
+        )
+        keyboardService.mediaBindings = safeMode ? [:] : maps.media
     }
 
     private func performHotKeyAction(_ action: HotKeyAction) {
@@ -1655,14 +2000,6 @@ final class AppStore: ObservableObject {
         )
     }
 
-    func nudgeHardwareBrightness(for display: DisplayInfo, by delta: Int) {
-        updateDisplayPreferences(for: display) { displayPreferences in
-            displayPreferences.hardwareBrightness = (displayPreferences.hardwareBrightness + delta)
-                .clamped(to: ControlRanges.hardwarePercent)
-        }
-        applyBrightness(for: display)
-    }
-
     func applyContrast(for display: DisplayInfo) {
         let displayPreferences = displayPreferences(for: display)
         runDDCCommand(
@@ -1684,28 +2021,25 @@ final class AppStore: ObservableObject {
             return
         }
         let value = displayPreferences(for: display).hardwareVolume
+        guard let connection = currentDDCConnection(for: display) else { return }
         let backend = ddcBackend
         let displayName = display.name
-        ddcQueue.async { [weak self] in
-            let failureMessage: String?
-            do {
-                try backend.setVolume(value, display: display)
-                failureMessage = nil
-            } catch {
-                failureMessage = error.localizedDescription
-            }
-            // DispatchQueue.main.async preserves submission (FIFO) order; separate Tasks
-            // don't, so a stale "Applied N%" could otherwise land after a newer write.
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    if let failureMessage {
-                        AppLog.ddc.error("volume write failed on \(displayName, privacy: .public): \(failureMessage, privacy: .public)")
-                        self?.reportDDCStatus("Volume failed on \(displayName): \(failureMessage)", immediate: true)
-                    } else {
-                        AppLog.ddc.debug("Wrote volume \(value)% to \(displayName, privacy: .public)")
-                        self?.reportDDCStatus("Applied volume \(value)% to \(displayName)")
-                    }
-                }
+        ddcWriteScheduler.schedule(
+            key: DDCWriteKey(connection: connection, control: "volume"),
+            operation: { try backend.setVolume(value, display: display) }
+        ) { [weak self] outcome in
+            self?.recordDDCCompletion(
+                key: DDCWriteKey(connection: connection, control: "volume"),
+                value: value,
+                outcome: outcome
+            )
+            switch outcome {
+            case .failed(let failureMessage):
+                AppLog.ddc.error("volume write failed on \(displayName, privacy: .public): \(failureMessage, privacy: .public)")
+                self?.reportDDCStatus("Volume failed on \(displayName): \(failureMessage)", immediate: true)
+            case .succeeded:
+                AppLog.ddc.debug("Wrote volume \(value)% to \(displayName, privacy: .public)")
+                self?.reportDDCStatus("Applied volume \(value)% to \(displayName)")
             }
         }
     }
@@ -1716,9 +2050,7 @@ final class AppStore: ObservableObject {
         updateDisplayPreferences(for: display) { displayPreferences in
             displayPreferences.hardwareBrightness = value.clamped(to: ControlRanges.hardwarePercent)
         }
-        scheduleDDC(key: "\(display.id).b", for: display) { [weak self] in
-            self?.applyBrightness(for: display)
-        }
+        applyBrightness(for: display)
     }
 
     func setHardwareContrast(
@@ -1737,9 +2069,7 @@ final class AppStore: ObservableObject {
         updateDisplayPreferences(for: display) { displayPreferences in
             displayPreferences.hardwareContrast = value.clamped(to: ControlRanges.hardwarePercent)
         }
-        scheduleDDC(key: "\(display.id).c", for: display) { [weak self] in
-            self?.applyContrast(for: display)
-        }
+        applyContrast(for: display)
     }
 
     private func syncHardwareContrastAcrossDisplays(_ value: Int, source: DisplayInfo) {
@@ -1769,20 +2099,14 @@ final class AppStore: ObservableObject {
         updateDisplayPreferences(for: display) { displayPreferences in
             displayPreferences.hardwareVolume = value.clamped(to: ControlRanges.hardwarePercent)
         }
-        scheduleDDC(key: "\(display.id).v", for: display) { [weak self] in
-            self?.applyVolume(for: display)
-        }
-    }
-
-    /// Throttled DDC write for live slider drags (the timing lives in `DDCWriteScheduler`).
-    private func scheduleDDC(key: String, for display: DisplayInfo, _ apply: @escaping () -> Void) {
-        guard canUseDDC(for: display) else {
-            return
-        }
-        ddcWriteScheduler.schedule(key: key, apply)
+        applyVolume(for: display)
     }
 
     func restoreColorTables() {
+        guard !topologyIsSettling else {
+            pendingGammaRestore = true
+            return
+        }
         guard !safeMode else {
             return
         }
@@ -1822,6 +2146,10 @@ final class AppStore: ObservableObject {
         if currentTemperature != target {
             currentTemperature = target
         }
+        guard !topologyIsSettling else {
+            colorMessage = "Waiting for displays…"
+            return
+        }
         guard !safeMode else {
             colorMessage = "Safe mode — warmth not applied"
             return
@@ -1853,7 +2181,7 @@ final class AppStore: ObservableObject {
     /// wasteful at slider-drag frequency. Must run *before* `gammaService.apply` re-asserts our table
     /// (which would mask the foreign change). A freshly-detected conflict un-dismisses the banner.
     private func refreshGammaConflictState() {
-        guard !safeMode, preferences.mayWriteGamma else {
+        guard !safeMode, !topologyIsSettling, preferences.mayWriteGamma else {
             gammaConflictStreak = 0
             gammaConflictDetected = false
             gammaConflictApps = []
@@ -1923,9 +2251,10 @@ final class AppStore: ObservableObject {
         guard schedulePreviewMinute != nil else {
             return
         }
+        let hardwareEntries = hardwarePreviewJournal.end()
         schedulePreviewMinute = nil
         reconcileColor()
-        restoreScheduledHardwareAfterPreview()
+        restoreHardwarePreview(hardwareEntries)
     }
 
     private func applySchedulePreview(_ minute: Int) {
@@ -1933,24 +2262,23 @@ final class AppStore: ObservableObject {
         // copy of the preferences carrying the *software* brightness component (stored prefs
         // are never touched), and the transient DDC writes for the hardware component. The
         // live (now) schedule is suspended while previewing (see `applyScheduledHardware`);
-        // `restoreScheduledHardwareAfterPreview` puts the now-targets back when it ends.
-        let plan = SchedulePreview.plan(
-            preferences: preferences,
-            schedule: ColorSchedule.resolved(preferences: preferences),
-            displays: displays.map { display in
-                SchedulePreview.DisplayContext(
-                    key: display.key,
-                    id: display.id,
-                    isBuiltIn: display.isBuiltIn,
-                    isVirtual: display.isVirtual,
-                    hasHardwareControl: canUseDDC(for: display),
-                    dimmingMode: dimmingMode(for: display),
-                    softwareFloor: softwareDimmingFloor(for: display)
-                )
-            },
-            minuteOfDay: minute
-        )
+        // the transaction journal puts the captured live targets back when it ends.
+        let plan = schedulePreviewPlan(at: minute)
+        if !hardwarePreviewJournal.isActive {
+            let calendar = Calendar.current
+            let now = Date()
+            let liveMinute = calendar.component(.hour, from: now) * 60
+                + calendar.component(.minute, from: now)
+            hardwarePreviewJournal.begin(
+                liveTargets: previewTargets(from: schedulePreviewPlan(at: liveMinute))
+            )
+        }
+        hardwarePreviewJournal.updatePreviewTargets(previewTargets(from: plan))
         currentTemperature = plan.temperature
+        guard !topologyIsSettling else {
+            colorMessage = "Waiting for displays…"
+            return
+        }
         guard !safeMode else {
             colorMessage = "Safe mode — preview not applied"
             return
@@ -1980,25 +2308,83 @@ final class AppStore: ObservableObject {
         let clamped = value.clamped(to: ControlRanges.hardwarePercent)
         let displayIndex = displayPreferences(for: display).ddcDisplayIndex
         let suffix = switch kind {
-        case .brightness: "b"
-        case .contrast: "c"
+        case .brightness: "brightness"
+        case .contrast: "contrast"
         }
-        scheduleDDC(key: "\(display.id).\(suffix)", for: display) { [weak self] in
-            self?.runDDCCommand(
-                kind: kind,
-                label: label,
-                display: display,
-                value: clamped,
-                displayIndex: displayIndex
-            )
-        }
+        runDDCCommand(
+            kind: kind,
+            label: label,
+            display: display,
+            value: clamped,
+            displayIndex: displayIndex,
+            controlKey: suffix
+        )
     }
 
-    /// Re-apply each display's *current-time* scheduled brightness/contrast after a preview ends —
-    /// the preview drove them to a different time, so force the now-targets back over it.
-    private func restoreScheduledHardwareAfterPreview() {
-        scheduledHardwareState = ScheduledHardware.State()
-        applyScheduledHardware()
+    private func schedulePreviewPlan(at minute: Int) -> SchedulePreview.Plan {
+        SchedulePreview.plan(
+            preferences: preferences,
+            schedule: ColorSchedule.resolved(preferences: preferences),
+            displays: displays.map { display in
+                SchedulePreview.DisplayContext(
+                    key: display.key,
+                    id: display.id,
+                    isBuiltIn: display.isBuiltIn,
+                    isVirtual: display.isVirtual,
+                    hasControllableBacklight: canUseNativeBrightness(display),
+                    hasHardwareControl: canUseDDC(for: display),
+                    dimmingMode: dimmingMode(for: display),
+                    softwareFloor: softwareDimmingFloor(for: display)
+                )
+            },
+            minuteOfDay: minute
+        )
+    }
+
+    private func previewTargets(from plan: SchedulePreview.Plan) -> [HardwarePreviewKey: Int] {
+        var targets: [HardwarePreviewKey: Int] = [:]
+        for target in plan.scheduledTargets {
+            guard let display = displays.first(where: { $0.id == target.displayID }) else { continue }
+            let key = HardwarePreviewKey(
+                generation: topologyGeneration,
+                routingID: display.id,
+                persistentKey: display.key,
+                control: target.control
+            )
+            targets[key] = target.value
+        }
+        return targets
+    }
+
+    private func rebaseHardwarePreviewAndReapply() {
+        guard let previewMinute = schedulePreviewMinute else { return }
+        let calendar = Calendar.current
+        let now = Date()
+        let liveMinute = calendar.component(.hour, from: now) * 60
+            + calendar.component(.minute, from: now)
+        hardwarePreviewJournal.rebaseLiveTargets(
+            previewTargets(from: schedulePreviewPlan(at: liveMinute))
+        )
+        applySchedulePreview(previewMinute)
+    }
+
+    private func restoreHardwarePreview(
+        _ entries: [HardwarePreviewKey: HardwarePreviewJournal.Entry]
+    ) {
+        guard !topologyIsSettling else { return }
+        for (key, entry) in entries {
+            guard key.generation == topologyGeneration,
+                  let display = displays.first(where: {
+                      $0.id == key.routingID && $0.key == key.persistentKey
+                  })
+            else { continue }
+            switch key.control {
+            case .brightness:
+                applyScheduledBrightness(entry.liveTarget, for: display)
+            case .contrast:
+                setHardwareContrast(entry.liveTarget, for: display, syncAcrossDisplays: false)
+            }
+        }
     }
 
     /// Hide the gamma-conflict banner until another foreign gamma change is detected.
@@ -2044,13 +2430,16 @@ final class AppStore: ObservableObject {
     /// - Parameter automatic: true for timer/wake/hotplug-driven runs (logged at `.notice`, so
     ///   an on-its-own change lands in a bug report); false when the user is editing a schedule
     ///   slider (logged at `.debug`, so a drag doesn't flood the report).
-    func applyScheduledHardware(automatic: Bool = true) {
-        guard !displays.isEmpty else {
+    func applyScheduledHardware(
+        automatic: Bool = true,
+        timelineRevisionPolicy: ScheduledHardware.TimelineRevisionPolicy = .emit
+    ) {
+        guard !displays.isEmpty, !topologyIsSettling else {
             return
         }
         // While a schedule preview is held it drives brightness/contrast to the previewed time;
-        // don't let the live (now) schedule fight it. `restoreScheduledHardwareAfterPreview`
-        // re-applies the now-targets once the preview ends.
+        // don't let the live (now) schedule fight it. The preview transaction restores its
+        // captured live targets once the preview ends.
         guard schedulePreviewMinute == nil else {
             return
         }
@@ -2072,7 +2461,8 @@ final class AppStore: ObservableObject {
             displays: contexts,
             schedule: schedule,
             minuteOfDay: minute,
-            state: scheduledHardwareState
+            state: scheduledHardwareState,
+            timelineRevisionPolicy: timelineRevisionPolicy
         )
         scheduledHardwareState = state
 
@@ -2132,12 +2522,65 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// Re-evaluate the schedule for a display immediately (e.g. after the user toggles it on
-    /// or edits a day/night target), bypassing the "unchanged target" guard so it applies now.
-    func reapplySchedule(for display: DisplayInfo) {
-        scheduledHardwareState.clear(display.id)
+    /// Re-evaluate **one control's** schedule for a display immediately (the user toggled it on,
+    /// dragged a day/night target, or changed how brightness is routed), bypassing the "unchanged
+    /// target" guard so it applies now instead of at the next minute tick.
+    ///
+    /// Always per-control: brightness and contrast are independent channels, and these callers sit
+    /// on drag paths (a chart handle, a target slider, the popup thumb). Clearing both would push a
+    /// redundant contrast write down the I²C bus on every throttled tick of a brightness drag.
+    func reapplySchedule(for display: DisplayInfo, control: ScheduledHardware.Control) {
+        scheduledHardwareState.clear(displayID: display.id, control: control)
         // User-initiated (editing a schedule slider), so log the writes at .debug, not .notice.
         applyScheduledHardware(automatic: false)
+    }
+
+    /// Schedule enablement is a preview transaction boundary. End and restore captured live
+    /// targets before changing ownership, so a disabled schedule reveals a matching manual value
+    /// and an enabled sibling never joins a session without its own live snapshot.
+    func setHardwareScheduleEnabled(
+        _ enabled: Bool,
+        for display: DisplayInfo,
+        control: ScheduledHardware.Control
+    ) {
+        clearSchedulePreview()
+        let changed = updateDisplayPreferences(for: display) { displayPreferences in
+            switch control {
+            case .brightness:
+                displayPreferences.scheduleBrightness = enabled
+            case .contrast:
+                displayPreferences.scheduleContrast = enabled
+            }
+        }
+        if changed {
+            reapplySchedule(for: display, control: control)
+        }
+    }
+
+    func setScheduledTarget(
+        _ value: Int,
+        keyPath: WritableKeyPath<DisplayPreferences, Int>,
+        for display: DisplayInfo
+    ) {
+        let changed = updateDisplayPreferences(for: display) { displayPreferences in
+            displayPreferences[keyPath: keyPath] = value
+        }
+        guard changed else { return }
+        if schedulePreviewMinute != nil {
+            rebaseHardwarePreviewAndReapply()
+        } else {
+            applyScheduledHardware(automatic: false)
+        }
+    }
+
+    /// Re-split an active scheduled brightness target after a dimming-route/floor change. The
+    /// target itself doesn't move, so the planner would otherwise suppress the write and keep
+    /// using the old routing until the next phase transition.
+    private func reapplyScheduledBrightnessAfterRoutingChange(for display: DisplayInfo) {
+        guard isBrightnessScheduled(display) else {
+            return
+        }
+        reapplySchedule(for: display, control: .brightness)
     }
 
     // MARK: - Scheduled brightness/contrast: the popup re-levels the active phase (like warmth)
@@ -2174,8 +2617,9 @@ final class AppStore: ObservableObject {
     func setScheduledPhaseBrightness(_ position01: Double, for display: DisplayInfo) {
         let target = Int((position01.clamped(to: 0...1) * 100).rounded())
         let phase = ColorSchedule.currentPhase(preferences: preferences)
-        updateDisplayPreferences(for: display) { $0.setScheduledBrightness(target, for: phase) }
-        reapplySchedule(for: display)
+        if updateDisplayPreferences(for: display, { $0.setScheduledBrightness(target, for: phase) }) {
+            applyScheduledHardware(automatic: false)
+        }
     }
 
     /// The active phase's scheduled contrast (a DDC percent) — the popup thumb value while
@@ -2189,8 +2633,9 @@ final class AppStore: ObservableObject {
     /// `setScheduledPhaseBrightness`.
     func setScheduledPhaseContrast(_ value: Int, for display: DisplayInfo) {
         let phase = ColorSchedule.currentPhase(preferences: preferences)
-        updateDisplayPreferences(for: display) { $0.setScheduledContrast(value, for: phase) }
-        reapplySchedule(for: display)
+        if updateDisplayPreferences(for: display, { $0.setScheduledContrast(value, for: phase) }) {
+            applyScheduledHardware(automatic: false)
+        }
     }
 
     private func seedMissingDisplayPreferences() -> Bool {
@@ -2268,7 +2713,8 @@ final class AppStore: ObservableObject {
         label: String,
         display: DisplayInfo,
         value: Int,
-        displayIndex: Int
+        displayIndex: Int,
+        controlKey: String? = nil
     ) {
         guard canUseDDC(for: display) else {
             reportDDCStatus(ddcUnavailableMessage(for: display))
@@ -2278,43 +2724,114 @@ final class AppStore: ObservableObject {
             reportDDCStatus("Safe mode — DDC not sent")
             return
         }
+        guard let connection = currentDDCConnection(for: display) else {
+            return
+        }
 
         let backend = ddcBackend
         let displayName = display.name
-
-        ddcQueue.async { [weak self] in
-            let failureMessage: String?
-            do {
+        let defaultKey = switch kind {
+        case .brightness: "brightness"
+        case .contrast: "contrast"
+        }
+        let key = controlKey ?? defaultKey
+        ddcWriteScheduler.schedule(
+            key: DDCWriteKey(connection: connection, control: key),
+            operation: {
                 switch kind {
                 case .brightness:
                     try backend.setBrightness(value, display: display, fallbackIndex: displayIndex)
                 case .contrast:
                     try backend.setContrast(value, display: display, fallbackIndex: displayIndex)
                 }
-                failureMessage = nil
-            } catch {
-                failureMessage = error.localizedDescription
             }
-            // FIFO main-queue hop so status messages can't arrive out of order (see applyVolume).
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    if let failureMessage {
-                        AppLog.ddc.error("\(label, privacy: .public) write failed on \(displayName, privacy: .public): \(failureMessage, privacy: .public)")
-                        if let self {
-                            let control: ScheduledHardware.Control = switch kind {
-                            case .brightness: .brightness
-                            case .contrast: .contrast
-                            }
-                            self.scheduledHardwareState.clear(displayID: display.id, control: control)
-                            self.reportDDCStatus("\(label.capitalized) failed on \(displayName): \(failureMessage)", immediate: true)
-                        }
-                    } else {
-                        // Per-write success is drag-frequency, so .debug (streamable, not persisted).
-                        AppLog.ddc.debug("Wrote \(label, privacy: .public) \(value)% to \(displayName, privacy: .public)")
-                        self?.reportDDCStatus("Applied \(label) \(value)% to \(displayName)")
+        ) { [weak self] outcome in
+            self?.recordDDCCompletion(
+                key: DDCWriteKey(connection: connection, control: key),
+                value: value,
+                outcome: outcome
+            )
+            switch outcome {
+            case .failed(let failureMessage):
+                AppLog.ddc.error("\(label, privacy: .public) write failed on \(displayName, privacy: .public): \(failureMessage, privacy: .public)")
+                if let self {
+                    let control: ScheduledHardware.Control = switch kind {
+                    case .brightness: .brightness
+                    case .contrast: .contrast
                     }
+                    self.scheduledHardwareState.clear(displayID: display.id, control: control)
+                    self.reportDDCStatus("\(label.capitalized) failed on \(displayName): \(failureMessage)", immediate: true)
                 }
+            case .succeeded:
+                // Per-write success is drag-frequency, so .debug (streamable, not persisted).
+                AppLog.ddc.debug("Wrote \(label, privacy: .public) \(value)% to \(displayName, privacy: .public)")
+                self?.reportDDCStatus("Applied \(label) \(value)% to \(displayName)")
             }
+        }
+    }
+
+    private func ddcConnectionToken(_ display: DisplayInfo) -> DDCConnectionToken {
+        DDCConnectionToken(
+            generation: topologyGeneration,
+            routingID: display.id,
+            effectiveID: display.effectiveID,
+            persistentKey: display.key
+        )
+    }
+
+    private func currentDDCConnection(for display: DisplayInfo) -> DDCConnectionToken? {
+        guard !topologyIsSettling,
+              displays.contains(where: {
+                  $0.id == display.id
+                      && $0.effectiveID == display.effectiveID
+                      && $0.key == display.key
+              })
+        else {
+            return nil
+        }
+        return ddcConnectionToken(display)
+    }
+
+    func ddcFailure(for display: DisplayInfo, control: String) -> DDCWriteFailure? {
+        guard let connection = currentDDCConnection(for: display) else { return nil }
+        return ddcWriteFailures[DDCWriteKey(connection: connection, control: control)]
+    }
+
+    func retryDDC(for display: DisplayInfo, control: String) {
+        switch control {
+        case "brightness", "b":
+            applyBrightness(for: display)
+        case "contrast", "c":
+            applyContrast(for: display)
+        case "volume":
+            applyVolume(for: display)
+        default:
+            break
+        }
+    }
+
+    private func recordDDCCompletion(
+        key: DDCWriteKey,
+        value: Int,
+        outcome: DDCWriteScheduler.Outcome
+    ) {
+        let completion: DDCWriteJournal.Completion = switch outcome {
+        case .succeeded: .accepted
+        case .failed(let message): .failed(message)
+        }
+        let change = ddcWriteJournal.complete(key: key, desiredValue: value, completion: completion)
+        if change.failuresChanged {
+            ddcWriteFailures = ddcWriteJournal.failures
+        }
+        if change.beganFailureEpisode {
+            NSAccessibility.post(
+                element: NSApp as Any,
+                notification: .announcementRequested,
+                userInfo: [
+                    .announcement: "Couldn't apply \(key.control). Retry is available.",
+                    .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                ]
+            )
         }
     }
 

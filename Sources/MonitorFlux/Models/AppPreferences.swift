@@ -387,6 +387,9 @@ struct AppPreferences: Codable, Equatable, Sendable {
     /// a hand-typed coordinate, or a fresh Core Location fix the place index hasn't named
     /// yet — and the Location row falls back to showing the numbers.
     var locationName = ""
+    /// IANA zone for the selected/fixed place. Solar events use this place's civil date, then
+    /// convert the resulting instants onto the Mac's clock for the circular schedule.
+    var locationTimeZoneID = "America/Los_Angeles"
     /// True while the coordinates track this Mac: Core Location re-fixes them on launch and
     /// after a system timezone change. Picking a city/ZIP/coordinate in the location search
     /// clears it so the choice is never silently overwritten; "Use my location" sets it back.
@@ -395,10 +398,16 @@ struct AppPreferences: Codable, Equatable, Sendable {
     /// Non-empty means "don't warn again for this exact place/system-zone pair" — the hint
     /// re-arms when either side changes.
     var dismissedLocationMismatchKey = ""
+    /// A corrupt coordinate pair was rejected. Persists until dismissed or a valid location is
+    /// chosen so silently falling back to the shipped coordinates never looks user-authored.
+    var recoveredInvalidLocation = false
     var displayPreferences: [String: DisplayPreferences] = [:]
     /// Shortcut overrides, keyed by `HotKeyAction.rawValue`. Missing key means use that
     /// action's media-key default, when it has one.
     var hotkeys: [String: ShortcutBinding] = [:]
+    /// Action keys whose imported binding was unsafe and therefore disabled. Persisted so the
+    /// recovery notice survives relaunch until dismissed or that action receives a replacement.
+    var unsafeShortcutRecoveryActions: [String] = []
     /// User-chosen order of the popup's display cards, by `DisplayInfo.key`. Keys not listed
     /// (newly connected displays) sort after the listed ones in detection order.
     var displayOrder: [String] = []
@@ -449,10 +458,13 @@ struct AppPreferences: Codable, Equatable, Sendable {
         case latitude
         case longitude
         case locationName
+        case locationTimeZoneID
         case locationFollowsDevice
         case dismissedLocationMismatchKey
+        case recoveredInvalidLocation
         case displayPreferences
         case hotkeys
+        case unsafeShortcutRecoveryActions
         case displayOrder
     }
 
@@ -480,8 +492,31 @@ struct AppPreferences: Codable, Equatable, Sendable {
         if !latitudeOK || !longitudeOK {
             copy.latitude = Self.defaults.latitude
             copy.longitude = Self.defaults.longitude
+            // The name and dismissal receipt describe the rejected coordinate pair. Keeping
+            // either would make the UI claim (and suppress warnings for) a place the schedule is
+            // no longer using after it falls back to the shipped coordinates.
+            copy.locationName = Self.defaults.locationName
+            copy.locationTimeZoneID = Self.defaults.locationTimeZoneID
+            copy.locationFollowsDevice = Self.defaults.locationFollowsDevice
+            copy.dismissedLocationMismatchKey = Self.defaults.dismissedLocationMismatchKey
+            copy.recoveredInvalidLocation = true
         }
         copy.displayPreferences = copy.displayPreferences.mapValues { $0.normalized() }
+        var recovery = Set(copy.unsafeShortcutRecoveryActions)
+        let knownActions = Set(HotKeyAction.allCases.map(\.rawValue))
+        for (key, binding) in copy.hotkeys {
+            guard knownActions.contains(key) else {
+                copy.hotkeys[key] = nil
+                recovery.insert("unknown")
+                continue
+            }
+            guard binding.isSafe else {
+                copy.hotkeys[key] = .disabled
+                recovery.insert(key)
+                continue
+            }
+        }
+        copy.unsafeShortcutRecoveryActions = recovery.sorted()
         return copy
     }
 
@@ -538,16 +573,26 @@ struct AppPreferences: Codable, Equatable, Sendable {
         latitude = try container.decodeIfPresent(String.self, forKey: .latitude) ?? "47.6"
         longitude = try container.decodeIfPresent(String.self, forKey: .longitude) ?? "-122.3"
         locationName = try container.decodeIfPresent(String.self, forKey: .locationName) ?? ""
+        // Empty for legacy non-default locations: the offline place index resolves it after load.
+        locationTimeZoneID = try container.decodeIfPresent(String.self, forKey: .locationTimeZoneID) ?? ""
         locationFollowsDevice = try container.decodeIfPresent(Bool.self, forKey: .locationFollowsDevice) ?? true
         dismissedLocationMismatchKey = try container.decodeIfPresent(
             String.self,
             forKey: .dismissedLocationMismatchKey
         ) ?? ""
+        recoveredInvalidLocation = try container.decodeIfPresent(
+            Bool.self,
+            forKey: .recoveredInvalidLocation
+        ) ?? false
         displayPreferences = try container.decodeIfPresent(
             [String: DisplayPreferences].self,
             forKey: .displayPreferences
         )?.mapValues { $0.normalized() } ?? [:]
         hotkeys = try Self.decodeHotkeys(from: container) ?? [:]
+        unsafeShortcutRecoveryActions = try container.decodeIfPresent(
+            [String].self,
+            forKey: .unsafeShortcutRecoveryActions
+        ) ?? []
         displayOrder = try container.decodeIfPresent([String].self, forKey: .displayOrder) ?? []
     }
 
@@ -582,10 +627,13 @@ struct AppPreferences: Codable, Equatable, Sendable {
         try container.encode(latitude, forKey: .latitude)
         try container.encode(longitude, forKey: .longitude)
         try container.encode(locationName, forKey: .locationName)
+        try container.encode(locationTimeZoneID, forKey: .locationTimeZoneID)
         try container.encode(locationFollowsDevice, forKey: .locationFollowsDevice)
         try container.encode(dismissedLocationMismatchKey, forKey: .dismissedLocationMismatchKey)
+        try container.encode(recoveredInvalidLocation, forKey: .recoveredInvalidLocation)
         try container.encode(displayPreferences, forKey: .displayPreferences)
         try container.encode(hotkeys, forKey: .hotkeys)
+        try container.encode(unsafeShortcutRecoveryActions, forKey: .unsafeShortcutRecoveryActions)
         try container.encode(displayOrder, forKey: .displayOrder)
     }
 
@@ -633,6 +681,7 @@ extension AppPreferences {
         var morningStart: MorningStart
         var latitude: String
         var longitude: String
+        var locationTimeZoneID: String
         /// Per display: the gamma-affecting fields, keyed by display key.
         var perDisplay: [String: [Int]]
     }
@@ -653,6 +702,7 @@ extension AppPreferences {
             morningStart: morningStart,
             latitude: latitude,
             longitude: longitude,
+            locationTimeZoneID: locationTimeZoneID,
             perDisplay: displayPreferences.mapValues { displayPreferences in
                 [
                     displayPreferences.colorEnabled ? 1 : 0,
@@ -679,6 +729,7 @@ extension AppPreferences {
         var morningStart: MorningStart
         var latitude: String
         var longitude: String
+        var locationTimeZoneID: String
     }
 
     var timelineSignature: TimelineSignature {
@@ -691,7 +742,8 @@ extension AppPreferences {
             bedtimeLeadMinutes: bedtimeLeadMinutes,
             morningStart: morningStart,
             latitude: latitude,
-            longitude: longitude
+            longitude: longitude,
+            locationTimeZoneID: locationTimeZoneID
         )
     }
 
