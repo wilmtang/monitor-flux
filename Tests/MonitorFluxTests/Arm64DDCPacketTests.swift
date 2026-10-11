@@ -2,6 +2,7 @@
 // Copyright (C) 2026 wilmtang. Part of MonitorFlux, free software under the GNU
 // Affero General Public License v3.0 or later. See LICENSE. No warranty.
 
+import CoreGraphics
 import XCTest
 @testable import MonitorFlux
 
@@ -48,88 +49,64 @@ final class Arm64DDCPacketTests: XCTestCase {
         XCTAssertEqual(packet.last, expected)
     }
 
-    // MARK: - Identical-monitor service de-duplication
-
-    func testFirstDisplayTakesBestRankedCandidate() {
-        // Nothing taken yet -> the best-ranked (first) candidate index is chosen.
-        XCTAssertEqual(Arm64DDCBackend.chooseCandidateIndex(rankedIndices: [0, 1], taken: []), 0)
+    func testStrongMatchIsReservedBeforeWeakDisplayRegardlessOfInputOrder() {
+        let weak: (id: CGDirectDisplayID, scores: [Int]) = (1, [0, 0])
+        let strong: (id: CGDirectDisplayID, scores: [Int]) = (2, [8, -1])
+        for displays in [[weak, strong], [strong, weak]] {
+            XCTAssertEqual(Arm64DDCBackend.serviceAssignments(scores: displays, serviceCount: 2),
+                           [1: 1, 2: 0])
+        }
     }
 
-    func testSecondIdenticalMonitorSkipsTheTakenCandidate() {
-        // Two identical monitors rank candidates the same ([0, 1]); once the first display
-        // has taken index 0, the second must get index 1 — not 0 again (the bug).
-        XCTAssertEqual(Arm64DDCBackend.chooseCandidateIndex(rankedIndices: [0, 1], taken: [0]), 1)
+    func testDistinctSerialMatchesNeverBorrowAnotherDisplaysService() {
+        let scores: [(id: CGDirectDisplayID, scores: [Int])] = [(1, [-1, 8]), (2, [8, -1])]
+        XCTAssertEqual(Arm64DDCBackend.serviceAssignments(scores: scores, serviceCount: 2), [1: 1, 2: 0])
     }
 
-    func testHigherRankedCandidateWinsWhenFree() {
-        // Ranking order is honored: index 2 is best-ranked here and is free, so it's chosen
-        // even though lower indices exist.
-        XCTAssertEqual(Arm64DDCBackend.chooseCandidateIndex(rankedIndices: [2, 0, 1], taken: [0]), 2)
+    func testIdenticalSeriallessDisplaysGetDistinctReservedServices() {
+        let scores: [(id: CGDirectDisplayID, scores: [Int])] = [(2, [3, 3]), (1, [3, 3])]
+        XCTAssertEqual(Arm64DDCBackend.serviceAssignments(scores: scores, serviceCount: 2), [1: 0, 2: 1])
     }
 
-    func testFallsBackToBestRankedWhenAllTaken() {
-        // Fewer services than displays: every candidate is taken, so fall back to best-ranked
-        // rather than returning nil (a write is better than no write).
-        XCTAssertEqual(Arm64DDCBackend.chooseCandidateIndex(rankedIndices: [1, 0], taken: [0, 1]), 1)
+    func testScarceServicesAreNeverSharedOrLentToAnUnmatchedDisplay() {
+        let scores: [(id: CGDirectDisplayID, scores: [Int])] = [(1, [8]), (2, [0])]
+        XCTAssertEqual(Arm64DDCBackend.serviceAssignments(scores: scores, serviceCount: 1), [1: 0])
     }
 
-    func testNoCandidatesYieldsNil() {
-        XCTAssertNil(Arm64DDCBackend.chooseCandidateIndex(rankedIndices: [], taken: [0]))
+    func testUnknownRoutesFailClosedUnlessTheRemainingOwnerIsUnique() {
+        XCTAssertEqual(Arm64DDCBackend.serviceAssignments(scores: [(1, [0])], serviceCount: 1), [1: 0])
+        XCTAssertEqual(Arm64DDCBackend.serviceAssignments(scores: [(1, [0]), (2, [0])], serviceCount: 1), [:])
+        XCTAssertEqual(Arm64DDCBackend.serviceAssignments(scores: [(1, [0, 0]), (2, [0, 0])], serviceCount: 2), [:])
+        XCTAssertEqual(Arm64DDCBackend.serviceAssignments(scores: [(1, [-1])], serviceCount: 1), [:])
+        XCTAssertEqual(Arm64DDCBackend.serviceAssignments(scores: [(1, [])], serviceCount: 0), [:])
     }
 
-    // MARK: - DDC capability (global, non-borrowing — unlike the write-path fallback above)
-
-    func testMatchScoreSerialBeatsModelAndStacks() {
-        // Serial match (+5) and model match (+3) stack; either alone scores on its own.
+    func testMatchScoreRejectsKnownContradictionsAndAcceptsMissingMetadata() {
         XCTAssertEqual(Arm64DDCBackend.matchScore(displayModel: 5, displaySerial: 9, candidateProductID: 5, candidateSerial: 9), 8)
-        XCTAssertEqual(Arm64DDCBackend.matchScore(displayModel: 5, displaySerial: 9, candidateProductID: 5, candidateSerial: 0), 3)
-        XCTAssertEqual(Arm64DDCBackend.matchScore(displayModel: 5, displaySerial: 9, candidateProductID: 9, candidateSerial: 9), 5)
-        // No model/serial to match on (both zero) → score 0, never a coincidental match.
-        XCTAssertEqual(Arm64DDCBackend.matchScore(displayModel: 0, displaySerial: 0, candidateProductID: 0, candidateSerial: 0), 0)
+        XCTAssertEqual(Arm64DDCBackend.matchScore(displayModel: 5, displaySerial: 9, candidateProductID: 5, candidateSerial: nil), 3)
+        XCTAssertEqual(Arm64DDCBackend.matchScore(displayModel: 5, displaySerial: 9, candidateProductID: nil, candidateSerial: 9), 5)
+        XCTAssertEqual(Arm64DDCBackend.matchScore(displayModel: 5, displaySerial: 9, candidateProductID: 5, candidateSerial: 10), -1)
+        XCTAssertEqual(Arm64DDCBackend.matchScore(displayModel: 5, displaySerial: 0, candidateProductID: 6, candidateSerial: nil), -1)
+        XCTAssertEqual(Arm64DDCBackend.matchScore(displayModel: 0, displaySerial: 0, candidateProductID: nil, candidateSerial: nil), 0)
     }
 
-    func testCapabilityGivesTheLoneServiceToTheMatchingDisplay() {
-        // 1 DDC monitor (score 3) + 1 non-DDC monitor (score 0), 1 service: only the matching
-        // one is capable — the non-DDC display does NOT borrow the service (the bug being fixed).
-        let capable = Arm64DDCBackend.capableDisplayIDs(scores: [(1, 3), (2, 0)], serviceCount: 1)
-        XCTAssertEqual(capable, [1])
-    }
-
-    func testCapabilityCreditsEveryDisplayWhenServicesCoverThem() {
-        // 2 services for 2 displays → both capable even at score 0, so a lone DDC monitor whose
-        // EDID doesn't match its own service is not wrongly demoted (no false negatives).
-        let capable = Arm64DDCBackend.capableDisplayIDs(scores: [(1, 0), (2, 0)], serviceCount: 2)
-        XCTAssertEqual(capable, [1, 2])
-    }
-
-    func testCapabilitySingleDisplaySingleServiceIsCapableEvenAtZeroScore() {
-        let capable = Arm64DDCBackend.capableDisplayIDs(scores: [(7, 0)], serviceCount: 1)
-        XCTAssertEqual(capable, [7])
-    }
-
-    func testCapabilityNoServicesMeansNoneCapable() {
-        XCTAssertEqual(Arm64DDCBackend.capableDisplayIDs(scores: [(1, 0), (2, 3)], serviceCount: 0), [])
-    }
-
-    func testCapabilityPicksHigherScorersWhenServicesAreScarce() {
-        // 2 services, 3 displays: the two best-scoring win; the score-0 (non-DDC) one is left out.
-        let capable = Arm64DDCBackend.capableDisplayIDs(scores: [(1, 3), (2, 0), (3, 5)], serviceCount: 2)
-        XCTAssertEqual(capable, [1, 3])
+    func testCacheRequiresTheReservedPhysicalOwnerAndDoesNotResolveAfterInvalidation() {
+        let cache = Arm64DDCServiceCache()
+        let first = makeDisplay(id: 7)
+        let service = "test-service" as CFString
+        cache.replace(with: [(first, service)])
+        XCTAssertNotNil(cache.service(for: first))
+        let replacement = DisplayInfo(id: 7, name: "Replacement", persistentID: "replacement",
+                                      frameDescription: "test", isBuiltIn: false)
+        XCTAssertNil(cache.service(for: replacement))
+        cache.invalidate()
+        XCTAssertNil(cache.service(for: first))
     }
 
     func testDDCTransportEligibilityExcludesBuiltInAndVirtualDisplays() {
         XCTAssertTrue(makeDisplay(id: 1).isDDCTransportEligible)
         XCTAssertFalse(makeDisplay(id: 2, isBuiltIn: true).isDDCTransportEligible)
         XCTAssertFalse(makeDisplay(id: 3, isVirtual: true).isDDCTransportEligible)
-    }
-
-    func testVirtualDisplayDoesNotInflateCapabilityAllocation() {
-        let displays = [makeDisplay(id: 1), makeDisplay(id: 2, isVirtual: true)]
-        let scores = displays
-            .filter(\.isDDCTransportEligible)
-            .map { (id: $0.id, score: 0) }
-
-        XCTAssertEqual(Arm64DDCBackend.capableDisplayIDs(scores: scores, serviceCount: 1), [1])
     }
 
     private func makeDisplay(

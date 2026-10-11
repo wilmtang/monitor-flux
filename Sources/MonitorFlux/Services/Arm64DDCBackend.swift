@@ -51,59 +51,33 @@ enum Arm64DDCError: LocalizedError, Sendable {
 /// of DDC lag. Thread-safe because writes run on a background serial queue. Invalidated on
 /// display reconfiguration, where a hot-plug can hand the same `CGDirectDisplayID` a new
 /// service.
-private final class Arm64DDCServiceCache: @unchecked Sendable {
+final class Arm64DDCServiceCache: @unchecked Sendable {
     static let shared = Arm64DDCServiceCache()
     private let lock = NSLock()
 
     private struct Assignment {
-        let candidateIndex: Int
+        let persistentKey: String
         let service: CFTypeRef
     }
     private var services: [CGDirectDisplayID: Assignment] = [:]
 
-    /// Resolve (and cache) the service for `id`, choosing the best candidate whose stable
-    /// discovery index isn't already assigned to a *different* display. Two identical
-    /// monitors (same model, no distinct serial) score equally against every candidate, so
-    /// without this they'd both pick candidate 0 and DDC writes for the second would hit the
-    /// first. We dedupe on the candidate *index* rather than the `CFTypeRef`: every
-    /// `resolveRanked()` call mints fresh service objects (so `===` across displays never
-    /// matches), but `discoverCandidates()` walks the IORegistry in a stable order, so index
-    /// N refers to the same physical service each time (the cache is cleared on hot-plug).
-    func service(for id: CGDirectDisplayID, resolveRanked: () -> [(index: Int, service: CFTypeRef)]) -> CFTypeRef? {
-        lock.lock()
-        if let cached = services[id] {
-            lock.unlock()
-            return cached.service
-        }
-        lock.unlock()
-
-        // Resolve outside the lock (the IORegistry walk is slow).
-        let ranked = resolveRanked()
-        guard !ranked.isEmpty else {
-            return nil
-        }
-
+    /// Capability discovery installs one complete assignment. A drag or retry cannot steal a
+    /// service from a display that has not written yet, or resolve against a different inventory.
+    func replace(with assignments: [(display: DisplayInfo, service: CFTypeRef)]) {
         lock.lock()
         defer { lock.unlock() }
-        if let cached = services[id] {
-            return cached.service
-        }
-        let takenIndices = Set(services.values.map(\.candidateIndex))
-        let chosenIndex = Arm64DDCBackend.chooseCandidateIndex(
-            rankedIndices: ranked.map(\.index),
-            taken: takenIndices
-        )
-        let chosen = ranked.first { $0.index == chosenIndex } ?? ranked[0]
-        services[id] = Assignment(candidateIndex: chosen.index, service: chosen.service)
-        return chosen.service
+        services = Dictionary(assignments.map {
+            ($0.display.id, Assignment(persistentKey: $0.display.key, service: $0.service))
+        }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// Drop one display's cached service (e.g. after a failed write to it), leaving other
-    /// displays' cached services intact so they don't have to re-walk the IORegistry.
-    func invalidate(displayID: CGDirectDisplayID) {
+    func service(for display: DisplayInfo) -> CFTypeRef? {
         lock.lock()
-        services[displayID] = nil
-        lock.unlock()
+        defer { lock.unlock() }
+        guard let assignment = services[display.id], assignment.persistentKey == display.key else {
+            return nil
+        }
+        return assignment.service
     }
 
     func invalidate() {
@@ -134,97 +108,97 @@ struct Arm64DDCBackend: Sendable {
         Arm64DDCServiceCache.shared.invalidate()
     }
 
-    /// Which of `displays` can actually do DDC, decided non-destructively and *globally*: resolve
-    /// the external IOAVServices once, score each display against them by EDID, then hand the S
-    /// services to the S best-matching displays. Surplus displays — ones with no service of their
-    /// own, e.g. a non-DDC monitor next to a real one — are left out rather than borrowing a
-    /// neighbour's service the way the write path does (which is why a per-display probe
-    /// over-reports). Walks the IORegistry once; sends nothing to any monitor.
+    /// Discover and reserve all physical routes together, before any display can write.
+    /// Capability and writes share this exact map; a weak match cannot claim a strong match's
+    /// service merely because its slider or saved settings happened to run first.
     static func capableDisplays(among displays: [DisplayInfo]) -> Set<CGDirectDisplayID> {
         let externals = displays.filter(\.isDDCTransportEligible)
-        guard !externals.isEmpty else {
-            return []
-        }
         let candidates = discoverCandidates()
-        let scores = externals.map { display -> (id: CGDirectDisplayID, score: Int) in
-            let model = Int64(CGDisplayModelNumber(display.id))
-            let serial = Int64(CGDisplaySerialNumber(display.id))
-            let best = candidates.map {
+        let scores = externals.map { display in
+            (id: display.id, scores: candidates.map {
                 matchScore(
-                    displayModel: model,
-                    displaySerial: serial,
+                    displayModel: Int64(CGDisplayModelNumber(display.id)),
+                    displaySerial: Int64(CGDisplaySerialNumber(display.id)),
                     candidateProductID: $0.productID,
                     candidateSerial: $0.serialNumber
                 )
-            }.max() ?? 0
-            return (display.id, best)
+            })
         }
-        return capableDisplayIDs(scores: scores, serviceCount: candidates.count)
+        let assignments = serviceAssignments(scores: scores, serviceCount: candidates.count)
+        Arm64DDCServiceCache.shared.replace(with: externals.compactMap { display in
+            guard let index = assignments[display.id] else { return nil }
+            return (display: display, service: candidates[index].service)
+        })
+        return Set(assignments.keys)
     }
 
-    /// EDID match score between a display and a candidate service — mirrors `avServicesRanked`'s
-    /// ranking (serial match +5, product/model match +3). Pure, unit-tested.
+    /// Known contradictory EDID evidence is ineligible. Missing metadata may still match via
+    /// the other field, or through a sole remaining route after stronger matches are reserved.
     static func matchScore(
         displayModel: Int64,
         displaySerial: Int64,
         candidateProductID: Int64?,
         candidateSerial: Int64?
     ) -> Int {
-        var score = 0
-        if displaySerial != 0, candidateSerial == displaySerial {
-            score += 5
+        let serialMatches = displaySerial != 0 && candidateSerial == displaySerial
+        if displaySerial != 0, let candidateSerial, candidateSerial != 0,
+           candidateSerial != displaySerial {
+            return -1
         }
-        if displayModel != 0, candidateProductID == displayModel {
-            score += 3
+        if !serialMatches, displayModel != 0, let candidateProductID, candidateProductID != 0,
+           candidateProductID != displayModel {
+            return -1
         }
-        return score
+        return (serialMatches ? 5 : 0)
+            + (displayModel != 0 && candidateProductID == displayModel ? 3 : 0)
     }
 
-    /// The `serviceCount` highest-scoring displays can each be given a distinct service; the rest
-    /// have none of their own and aren't DDC-capable. When services cover the displays
-    /// (`serviceCount >= count`) everyone qualifies — so a lone DDC monitor whose EDID doesn't
-    /// match its own service isn't wrongly demoted. Stable by input order on score ties. Pure,
-    /// unit-tested.
-    static func capableDisplayIDs(
-        scores: [(id: CGDirectDisplayID, score: Int)],
+    /// Reserve serial/model matches globally, strongest first. Identical serial-less monitors
+    /// retain a deterministic one-to-one assignment. A metadata-free fallback is allowed only
+    /// when exactly one display and one compatible service remain; never borrow a taken route.
+    static func serviceAssignments(
+        scores: [(id: CGDirectDisplayID, scores: [Int])],
         serviceCount: Int
-    ) -> Set<CGDirectDisplayID> {
-        guard serviceCount > 0 else {
-            return []
+    ) -> [CGDirectDisplayID: Int] {
+        var assignments: [CGDirectDisplayID: Int] = [:]
+        var taken: Set<Int> = []
+        let edges = scores.flatMap { display in
+            display.scores.prefix(serviceCount).enumerated().compactMap { index, score in
+                score > 0 ? (id: display.id, index: index, score: score) : nil
+            }
+        }.sorted {
+            if $0.score != $1.score { return $0.score > $1.score }
+            if $0.id != $1.id { return $0.id < $1.id }
+            return $0.index < $1.index
         }
-        let ranked = scores.enumerated().sorted {
-            $0.element.score != $1.element.score
-                ? $0.element.score > $1.element.score
-                : $0.offset < $1.offset
+        for edge in edges where assignments[edge.id] == nil && !taken.contains(edge.index) {
+            assignments[edge.id] = edge.index
+            taken.insert(edge.index)
         }
-        return Set(ranked.prefix(serviceCount).map { $0.element.id })
+        let unmatched = scores.filter { assignments[$0.id] == nil }
+        if unmatched.count == 1, let display = unmatched.first {
+            let compatible = display.scores.prefix(serviceCount).enumerated().filter {
+                $0.element >= 0 && !taken.contains($0.offset)
+            }
+            if compatible.count == 1 {
+                assignments[display.id] = compatible[0].offset
+            }
+        }
+        return assignments
     }
 
     func setVCPFeature(_ feature: UInt8, value: Int, display: DisplayInfo) throws {
-        guard !display.isBuiltIn else {
+        guard display.isDDCTransportEligible else {
             throw Arm64DDCError.builtInDisplay
         }
-        guard let service = Arm64DDCServiceCache.shared.service(for: display.id, resolveRanked: {
-            Self.avServicesRanked(for: display.id)
-        }) else {
+        guard let service = Arm64DDCServiceCache.shared.service(for: display) else {
             throw Arm64DDCError.noMatchingService
         }
         guard Self.write(service: service, feature: feature, value: value) else {
-            // A stale cached service (e.g. the monitor was re-plugged) can fail the write;
-            // drop just this display's entry so the next attempt re-resolves, without
-            // forcing every other display to re-walk the IORegistry.
-            Arm64DDCServiceCache.shared.invalidate(displayID: display.id)
+            // Firmware may simply be busy. Retry the same reserved route; only a display
+            // refresh may replace it, never a per-display failure followed by greedy discovery.
             throw Arm64DDCError.writeFailed
         }
-    }
-
-    // MARK: - Candidate selection (pure, unit-tested)
-
-    /// Pick the best-ranked candidate index (rankedIndices is best-first) that no other
-    /// display has already taken, so identical monitors get distinct services. Falls back to
-    /// the best-ranked index when all are taken (fewer services than displays).
-    static func chooseCandidateIndex(rankedIndices: [Int], taken: Set<Int>) -> Int? {
-        rankedIndices.first { !taken.contains($0) } ?? rankedIndices.first
     }
 
     // MARK: - Packet construction (pure, unit-tested)
@@ -277,39 +251,6 @@ struct Arm64DDCBackend: Sendable {
         var productID: Int64?
         var serialNumber: Int64?
         var service: CFTypeRef
-    }
-
-    /// Walk the IORegistry pairing each framebuffer (`AppleCLCD2` / `IOMobileFramebufferShim`)
-    /// with the external `DCPAVServiceProxy` that follows it, then rank the resulting services
-    /// for `displayID` by EDID product/serial match (via public CoreGraphics APIs), best
-    /// first. Each entry keeps its stable discovery `index`; ties keep IORegistry order. The
-    /// cache dedupes on that index so two identical monitors get distinct services instead of
-    /// both taking candidate 0.
-    private static func avServicesRanked(for displayID: CGDirectDisplayID) -> [(index: Int, service: CFTypeRef)] {
-        let candidates = discoverCandidates()
-        guard !candidates.isEmpty else {
-            return []
-        }
-
-        let model = Int64(CGDisplayModelNumber(displayID))
-        let serial = Int64(CGDisplaySerialNumber(displayID))
-
-        return candidates
-            .enumerated()
-            .map { index, candidate -> (score: Int, index: Int, service: CFTypeRef) in
-                var score = 0
-                if serial != 0, candidate.serialNumber == serial {
-                    score += 5
-                }
-                if model != 0, candidate.productID == model {
-                    score += 3
-                }
-                return (score, index, candidate.service)
-            }
-            .sorted { first, second in
-                first.score != second.score ? first.score > second.score : first.index < second.index
-            }
-            .map { (index: $0.index, service: $0.service) }
     }
 
     private static func discoverCandidates() -> [Candidate] {
