@@ -307,6 +307,28 @@ final class GammaTemperatureServiceTests: XCTestCase {
         XCTAssertTrue(fake.writeAttempts.isEmpty)
     }
 
+    func testUnmirroringMovedChildUsesOriginalBaselineWithoutRecapturingAdjustedTable() {
+        let fake = FakeGammaIO()
+        fake.readResults = [.success(nonlinearTables()), .success(alternateTables())]
+        let service = GammaTemperatureService(io: fake.io)
+        _ = service.apply(displays: [display], preferences: warmedPreferences())
+        let originalAdjusted = fake.writeAttempts.first?.tables
+        let replacement = DisplayInfo(id: display.id, name: "Replacement", persistentID: "replacement",
+                                      frameDescription: "test", isBuiltIn: false)
+        let child = DisplayInfo(id: 9, name: display.name, persistentID: display.key,
+                                frameDescription: "test", isBuiltIn: false, mirrorMaster: replacement.id)
+        let independent = DisplayInfo(id: child.id, name: child.name, persistentID: child.key,
+                                      frameDescription: "test", isBuiltIn: false)
+        _ = service.apply(displays: [replacement, child], preferences: warmedPreferences(for: [replacement, child]))
+
+        _ = service.apply(displays: [replacement, independent],
+                          preferences: warmedPreferences(for: [replacement, independent]))
+
+        XCTAssertEqual(fake.readAttempts, [display.id, replacement.id])
+        XCTAssertEqual(fake.writeAttempts.last?.displayID, independent.id)
+        XCTAssertEqual(fake.writeAttempts.last?.tables, originalAdjusted)
+    }
+
     func testPendingRestoreIsDiscardedWhenOwnerLeavesBeforeRouteIsReused() {
         let replacement = DisplayInfo(
             id: display.id,

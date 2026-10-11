@@ -64,6 +64,9 @@ final class GammaTemperatureService {
     /// when another gamma app (Night Shift, f.lux…) has overwritten it.
     private var lastSetTables: [CGDirectDisplayID: GammaTables] = [:]
     private var ownershipByDisplayID: [CGDirectDisplayID: GammaOwnership] = [:]
+    /// A mirror child has no writable route. Keep its original baseline by physical/profile
+    /// owner so returning to independent mode cannot recapture and compound our old adjustment.
+    private var mirroredSnapshots: [GammaOwnership: OwnershipSnapshot] = [:]
     private var currentOwnershipByDisplayID: [CGDirectDisplayID: GammaOwnership] = [:]
     private var topologySignature: [String] = []
     /// A crash-recovery reset may have happened even when baseline acquisition then failed. Keep
@@ -181,6 +184,7 @@ final class GammaTemperatureService {
         appliedAdjustments.removeAll()
         lastSetTables.removeAll()
         ownershipByDisplayID.removeAll()
+        mirroredSnapshots.removeAll()
         currentOwnershipByDisplayID.removeAll()
         topologySignature = []
         didAttemptSessionReset = false
@@ -199,6 +203,7 @@ final class GammaTemperatureService {
     }
 
     func restoreIfWritten() {
+        mirroredSnapshots.removeAll()
         guard didWriteAdjustment || !baselines.isEmpty else {
             return
         }
@@ -262,17 +267,18 @@ final class GammaTemperatureService {
         io.resetColorSync()
         baselines.removeAll()
         appliedAdjustments.removeAll()
+        mirroredSnapshots.removeAll()
     }
 
     /// Reconcile routing IDs against stable physical/profile owners. Call on every settled display
     /// refresh (including explicit profile-change callbacks), not on drag ticks. Exact owners
     /// migrate without recapturing an already-adjusted LUT. Owners that leave the effective set
-    /// are discarded without a write: their old route may be recycled or may now be a mirror
-    /// child, neither of which is a valid restoration target.
+    /// are released without a write: their old route may be recycled or may now be a mirror
+    /// child. A surviving child's baseline is parked by owner until it becomes writable again.
     func reconcileDisplayOwnership(displays: [DisplayInfo]) {
         let nextOwnership = ownershipMap(for: displays)
 
-        let snapshots = ownershipByDisplayID.map { displayID, owner in
+        let snapshots = Array(mirroredSnapshots.values) + ownershipByDisplayID.map { displayID, owner in
             OwnershipSnapshot(
                 owner: owner,
                 baseline: baselines[displayID],
@@ -285,11 +291,20 @@ final class GammaTemperatureService {
         appliedAdjustments.removeAll(keepingCapacity: true)
         lastSetTables.removeAll(keepingCapacity: true)
         ownershipByDisplayID.removeAll(keepingCapacity: true)
+        mirroredSnapshots.removeAll(keepingCapacity: true)
 
         for snapshot in snapshots {
             if let migratedID = nextOwnership.first(where: { $0.value == snapshot.owner })?.key {
                 retain(snapshot, at: migratedID)
                 continue
+            }
+            if let child = displays.first(where: {
+                !$0.isVirtual && $0.mirrorMaster != nil && $0.key == snapshot.owner.physicalIdentity
+            }), io.profileIdentifier(child.id) == snapshot.owner.profileIdentifier {
+                var parked = snapshot
+                parked.adjustment = nil
+                parked.lastSet = nil
+                mirroredSnapshots[snapshot.owner] = parked
             }
         }
 
