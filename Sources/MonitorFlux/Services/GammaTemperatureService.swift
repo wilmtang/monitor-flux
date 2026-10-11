@@ -191,6 +191,13 @@ final class GammaTemperatureService {
     /// A session that never wrote (Warmth off, no software dimming — MonitorFlux used purely
     /// as a DDC controller) must not flicker the screen on quit or stomp another color app's
     /// tables (f.lux, Night Shift) with a ColorSync reset.
+    func restoreIfWritten(displays: [DisplayInfo]) {
+        // Termination may interrupt the normal topology quiet period. Restore synchronously,
+        // but only after rebinding the journal to the routes that currently own these displays.
+        reconcileDisplayOwnership(displays: displays)
+        restoreIfWritten()
+    }
+
     func restoreIfWritten() {
         guard didWriteAdjustment || !baselines.isEmpty else {
             return

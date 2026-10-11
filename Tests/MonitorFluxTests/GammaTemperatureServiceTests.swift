@@ -262,6 +262,39 @@ final class GammaTemperatureServiceTests: XCTestCase {
         XCTAssertEqual(service.debugState.baselineCount, 0)
     }
 
+    func testTerminationRestoreUsesCurrentOwnerRouteWithoutWaitingForSettledRefresh() {
+        let fake = FakeGammaIO()
+        let baseline = nonlinearTables()
+        fake.readResults = [.success(baseline)]
+        let service = GammaTemperatureService(io: fake.io)
+        _ = service.apply(displays: [display], preferences: warmedPreferences())
+        fake.writeAttempts.removeAll()
+        let moved = DisplayInfo(id: 9, name: display.name, persistentID: display.key,
+                                frameDescription: "test", isBuiltIn: false)
+        let replacement = DisplayInfo(id: display.id, name: "Replacement", persistentID: "replacement",
+                                      frameDescription: "test", isBuiltIn: false)
+
+        service.restoreIfWritten(displays: [replacement, moved])
+
+        XCTAssertEqual(fake.writeAttempts.map(\.displayID), [moved.id])
+        XCTAssertEqual(fake.writeAttempts.first?.tables, baseline)
+        XCTAssertEqual(fake.resetCount, 1, "quit must not perform another global reset")
+        XCTAssertEqual(service.debugState.baselineCount, 0)
+    }
+
+    func testTerminationAfterProfileChangeDoesNotWriteTheOldProfileBaseline() {
+        let fake = FakeGammaIO()
+        fake.readResults = [.success(nonlinearTables())]
+        let service = GammaTemperatureService(io: fake.io)
+        _ = service.apply(displays: [display], preferences: warmedPreferences())
+        fake.writeAttempts.removeAll()
+        fake.profileIdentifiers[display.id] = "new-profile"
+
+        service.restoreIfWritten(displays: [display])
+
+        XCTAssertTrue(fake.writeAttempts.isEmpty)
+    }
+
     func testMissingMirrorMasterDoesNotBorrowChildIdentityForGammaOwnership() {
         let fake = FakeGammaIO()
         let service = GammaTemperatureService(io: fake.io)

@@ -191,8 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        store?.flushPendingPreferencesSave()
-        store?.restoreColorTables()
+        store?.prepareForTermination()
     }
 
     /// Restore the color tables on SIGTERM (a `pkill`, or logout/shutdown), which bypasses
@@ -204,8 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         source.setEventHandler {
             MainActor.assumeIsolated {
-                self.store?.restoreColorTables()
-                self.store?.flushPendingPreferencesSave()
+                self.store?.prepareForTermination()
             }
             exit(0)
         }

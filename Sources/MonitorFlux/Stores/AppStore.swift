@@ -159,7 +159,7 @@ final class AppStore: ObservableObject {
     private var timer: Timer?
     /// Throttles live DDC slider drags per control (leading edge + trailing settle), so the
     /// monitor tracks a drag without flooding the I2C bus. See `DDCWriteScheduler`.
-    private let ddcWriteScheduler = DDCWriteScheduler()
+    private let ddcWriteScheduler: DDCWriteScheduler
     /// Last brightness/contrast targets the schedule wrote per display. We only re-apply when
     /// the scheduled target changes, so a manual adjustment between phase transitions sticks
     /// (f.lux-style) instead of being snapped back on the next tick. See `ScheduledHardware`.
@@ -173,7 +173,7 @@ final class AppStore: ObservableObject {
     private var displayRefreshGeneration = 0
     private var topologyGeneration = 0
     private var topologyRefreshRevision = 0
-    private var topologyIsSettling = false
+    private(set) var topologyIsSettling = false
     /// Native backlight has no persisted desired value. If the user moves it during the display
     /// barrier, retain the intent by stable key and replay it only if that owner survives settle.
     private var pendingNativeBrightness: [String: Double] = [:]
@@ -207,8 +207,12 @@ final class AppStore: ObservableObject {
     /// (see `promoteInAppSwitcher`); non-empty means a pass is active.
     private var dockTransitionSmoothing = Set<AnyCancellable>()
 
-    init(nativeBrightnessBackend: any NativeBrightnessControlling = NativeBrightnessBackend()) {
+    init(
+        nativeBrightnessBackend: any NativeBrightnessControlling = NativeBrightnessBackend(),
+        ddcWriteScheduler: DDCWriteScheduler? = nil
+    ) {
         self.nativeBrightnessBackend = nativeBrightnessBackend
+        self.ddcWriteScheduler = ddcWriteScheduler ?? DDCWriteScheduler()
         let environment = ProcessInfo.processInfo.environment
         safeMode = environment["MONITORFLUX_SAFE_MODE"] == "1"
         persistenceSuppressed = LaunchEnvironment.suppressesPersistence(environment)
@@ -705,7 +709,6 @@ final class AppStore: ObservableObject {
 
     func refreshDisplays() {
         beginTopologySettlement()
-        topologyRefreshRevision += 1
         let refreshRevision = topologyRefreshRevision
         // A display change (or the Refresh button) ends any schedule preview, so the user isn't
         // stranded on a previewed color or brightness.
@@ -735,6 +738,9 @@ final class AppStore: ObservableObject {
     }
 
     private func beginTopologySettlement() {
+        // Every callback invalidates any older idle completion, including while the barrier
+        // is already held. That completion must not bypass the newest callback's quiet period.
+        topologyRefreshRevision += 1
         guard !topologyIsSettling else { return }
         topologyIsSettling = true
         topologyGeneration += 1
@@ -2100,6 +2106,25 @@ final class AppStore: ObservableObject {
             displayPreferences.hardwareVolume = value.clamped(to: ControlRanges.hardwarePercent)
         }
         applyVolume(for: display)
+    }
+
+    /// Shutdown cannot defer restoration to a timer or idle callback: neither will run after
+    /// exit. Stop all replay first, then restore only physical/profile owners still online.
+    func prepareForTermination() {
+        flushPendingPreferencesSave()
+        timer?.invalidate()
+        followTimer?.invalidate()
+        displayRefreshGeneration += 1
+        topologyRefreshRevision += 1
+        topologyIsSettling = true
+        ddcWriteScheduler.replaceValidConnections([])
+        pendingGammaRestore = false
+        pendingNativeBrightness.removeAll()
+        _ = hardwarePreviewJournal.end()
+        if !safeMode {
+            gammaService.restoreIfWritten(displays: displayService.listDisplays())
+        }
+        shadeController.removeAll()
     }
 
     func restoreColorTables() {
