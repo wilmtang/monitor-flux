@@ -303,6 +303,7 @@ final class GammaTemperatureServiceTests: XCTestCase {
 
         _ = service.apply(displays: [child], preferences: warmedPreferences(for: [child]))
 
+        XCTAssertEqual(fake.resetCount, 0, "an unknown effective owner must not reset all displays")
         XCTAssertTrue(fake.readAttempts.isEmpty)
         XCTAssertTrue(fake.writeAttempts.isEmpty)
     }

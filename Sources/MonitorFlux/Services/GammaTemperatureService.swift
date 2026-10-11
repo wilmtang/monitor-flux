@@ -112,8 +112,6 @@ final class GammaTemperatureService {
             return preferences.colorMode != .off ? "No warming now" : "Off"
         }
 
-        ensureSessionStarted()
-
         var applied = 0
         var skipped = 0
         var failed = 0
@@ -139,6 +137,8 @@ final class GammaTemperatureService {
                     failed += 1
                     continue
                 }
+                // An incomplete mirror inventory is not permission to reset every screen.
+                ensureSessionStarted()
                 let baseline = try baselineTables(for: displayID, ownership: ownership)
                 let adjusted = scaledTables(from: baseline, adjustment: adjustment)
                 try setTables(adjusted, for: displayID)
