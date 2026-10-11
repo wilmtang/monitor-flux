@@ -99,6 +99,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var accessibilityTrusted = false
     /// Cached real backlight level (0...1) per display that supports DisplayServices.
     @Published private(set) var nativeBrightness: [CGDirectDisplayID: Double] = [:]
+    private var nativeBrightnessOwners: [CGDirectDisplayID: String] = [:]
     @Published private(set) var nativeBrightnessFailures: [CGDirectDisplayID: String] = [:]
     /// Displays that expose an audio output (monitor speakers). Drives whether the DDC
     /// volume slider is shown — a speakerless monitor gets no volume control.
@@ -919,7 +920,10 @@ final class AppStore: ObservableObject {
     }
 
     func nativeBrightnessValue(for display: DisplayInfo) -> Double {
-        nativeBrightness[display.id] ?? Double(nativeBrightnessBackend.brightness(of: display.id) ?? 0.5)
+        if nativeBrightnessOwners[display.id] == display.key, let known = nativeBrightness[display.id] {
+            return known
+        }
+        return Double(nativeBrightnessBackend.brightness(of: display.id) ?? 0.5)
     }
 
     func setNativeBrightness(_ value01: Double, for display: DisplayInfo) {
@@ -931,7 +935,7 @@ final class AppStore: ObservableObject {
         if safeMode {
             // Explicit simulation only: safe mode never calls DisplayServices and never fans the
             // synthetic level out to real follower monitors.
-            nativeBrightness[display.id] = clamped
+            recordNativeBrightness(clamped, for: display)
             setNativeBrightnessFailure(nil, displayID: display.id)
             return
         }
@@ -941,7 +945,7 @@ final class AppStore: ObservableObject {
             backend: nativeBrightnessBackend
         ) {
         case .accepted(let accepted):
-            nativeBrightness[display.id] = accepted
+            recordNativeBrightness(accepted, for: display)
             setNativeBrightnessFailure(nil, displayID: display.id)
             // Our own built-in slider/hotkey is a live drag — follow it now, but only after the
             // setter accepted the level. A rejected request must never drive real DDC followers.
@@ -950,7 +954,7 @@ final class AppStore: ObservableObject {
             }
         case .rejected(let observed):
             if let observed {
-                nativeBrightness[display.id] = observed
+                recordNativeBrightness(observed, for: display)
             }
             setNativeBrightnessFailure(observed == nil
                 ? "The backlight rejected the change and could not be read. The last accepted level is still shown."
@@ -973,8 +977,15 @@ final class AppStore: ObservableObject {
             )
             return
         }
-        nativeBrightness[display.id] = Double(observed)
+        recordNativeBrightness(Double(observed), for: display)
         setNativeBrightnessFailure(nil, displayID: display.id)
+    }
+
+    private func recordNativeBrightness(_ value: Double, for display: DisplayInfo) {
+        nativeBrightnessOwners[display.id] = display.key
+        if nativeBrightness[display.id] != value {
+            nativeBrightness[display.id] = value
+        }
     }
 
     private func setNativeBrightnessFailure(_ message: String?, displayID: CGDirectDisplayID) {
@@ -991,12 +1002,26 @@ final class AppStore: ObservableObject {
     /// a stale level until the next display reconfiguration.
     func refreshNativeBrightness() {
         var levels: [CGDirectDisplayID: Double] = [:]
+        var owners: [CGDirectDisplayID: String] = [:]
         for display in displays where nativeBrightnessBackend.canControl(display.id) {
+            owners[display.id] = display.key
             if let value = nativeBrightnessBackend.brightness(of: display.id) {
                 levels[display.id] = Double(value)
                 setNativeBrightnessFailure(nil, displayID: display.id)
+            } else {
+                // A transient read failure does not revoke an accepted level. Numeric routes
+                // can be reused, though, so preserve it only for the same physical owner.
+                if nativeBrightnessOwners[display.id] == display.key {
+                    levels[display.id] = nativeBrightness[display.id]
+                }
+                setNativeBrightnessFailure(levels[display.id] == nil
+                    ? "The backlight could not be read. Try again before using brightness shortcuts."
+                    : "The backlight could not be read. The last known level is still shown.",
+                    displayID: display.id
+                )
             }
         }
+        nativeBrightnessOwners = owners
         // Skip the no-op publish: this runs on every popup open / window focus, and an
         // unchanged @Published set would still re-render every observer.
         if nativeBrightness != levels {
@@ -1764,6 +1789,12 @@ final class AppStore: ObservableObject {
     /// into a no-op.
     private func stepUnifiedBrightness(by delta: Int, for display: DisplayInfo) -> Bool {
         guard brightnessControlKind(for: display) != .unavailable else {
+            return false
+        }
+        if display.isBuiltIn, brightnessControlKind(for: display) == .hardwareOnly,
+           nativeBrightness[display.id] == nil,
+           nativeBrightnessBackend.brightness(of: display.id) == nil {
+            // The slider's placeholder is not an observed level from which a shortcut may step.
             return false
         }
         let next = (unifiedBrightness(for: display) + Double(delta) / 100.0).clamped(to: 0...1)

@@ -9,6 +9,40 @@ import XCTest
 
 @MainActor
 final class AppStoreHardwareTests: XCTestCase {
+    func testFailedNativeReadKeepsLastKnownLevelAndExposesRecovery() {
+        let backend = ReadTestBacklight()
+        withSafeAppStore(backend: backend) { store in
+            let display = store.displays.first { $0.key == "mock-display-0" }!
+            XCTAssertEqual(store.nativeBrightnessValue(for: display), 0.2, accuracy: 0.0001)
+            backend.level = nil
+
+            store.refreshNativeBrightness()
+
+            XCTAssertEqual(store.nativeBrightnessValue(for: display), 0.2, accuracy: 0.0001)
+            XCTAssertNotNil(store.nativeBrightnessFailures[display.id])
+            backend.level = 0.7
+            store.refreshNativeBrightness()
+            XCTAssertEqual(store.nativeBrightnessValue(for: display), 0.7, accuracy: 0.0001)
+            XCTAssertNil(store.nativeBrightnessFailures[display.id])
+        }
+    }
+
+    func testFailedNativeReadNeverRetainsARecycledRoutesLevel() {
+        let backend = ReadTestBacklight()
+        withSafeAppStore(backend: backend) { store in
+            let display = store.displays.first { $0.key == "mock-display-0" }!
+            let staleOwner = DisplayInfo(id: display.id, name: "Previous owner", persistentID: "previous-owner",
+                                         frameDescription: "test", isBuiltIn: false)
+            store.setNativeBrightness(0.9, for: staleOwner)
+            backend.level = nil
+
+            store.refreshNativeBrightness()
+
+            XCTAssertNil(store.nativeBrightness[display.id])
+            XCTAssertNotNil(store.nativeBrightnessFailures[display.id])
+        }
+    }
+
     func testTerminationInvalidatesDelayedTopologyReplay() {
         withSafeAppStore { store in
             store.scheduleDisplayRefresh()
@@ -91,6 +125,16 @@ func withSafeAppStore(
 struct UnavailableTestBacklight: NativeBrightnessControlling {
     func canControl(_ display: CGDirectDisplayID) -> Bool { false }
     func brightness(of display: CGDirectDisplayID) -> Float? { nil }
+    func setBrightness(_ value: Float, for display: CGDirectDisplayID) -> Bool {
+        XCTFail("safe-mode test attempted a backlight write")
+        return false
+    }
+}
+
+private final class ReadTestBacklight: NativeBrightnessControlling, @unchecked Sendable {
+    var level: Float? = 0.2
+    func canControl(_ display: CGDirectDisplayID) -> Bool { true }
+    func brightness(of display: CGDirectDisplayID) -> Float? { level }
     func setBrightness(_ value: Float, for display: CGDirectDisplayID) -> Bool {
         XCTFail("safe-mode test attempted a backlight write")
         return false
