@@ -53,7 +53,6 @@ struct GammaOwnership: Hashable, Sendable {
 final class GammaTemperatureService {
     private struct OwnershipSnapshot {
         var owner: GammaOwnership
-        var oldDisplayID: CGDirectDisplayID
         var baseline: GammaTables?
         var adjustment: GammaAdjustment?
         var lastSet: GammaTables?
@@ -260,16 +259,15 @@ final class GammaTemperatureService {
 
     /// Reconcile routing IDs against stable physical/profile owners. Call on every settled display
     /// refresh (including explicit profile-change callbacks), not on drag ticks. Exact owners
-    /// migrate without recapturing an already-adjusted LUT; absent owners are discarded without a
-    /// write; a live owner that leaves the effective set is restored before release.
+    /// migrate without recapturing an already-adjusted LUT. Owners that leave the effective set
+    /// are discarded without a write: their old route may be recycled or may now be a mirror
+    /// child, neither of which is a valid restoration target.
     func reconcileDisplayOwnership(displays: [DisplayInfo]) {
         let nextOwnership = ownershipMap(for: displays)
-        let livePhysicalIdentities = Set(displays.filter { !$0.isVirtual }.map(\.persistentID))
 
         let snapshots = ownershipByDisplayID.map { displayID, owner in
             OwnershipSnapshot(
                 owner: owner,
-                oldDisplayID: displayID,
                 baseline: baselines[displayID],
                 adjustment: appliedAdjustments[displayID],
                 lastSet: lastSetTables[displayID]
@@ -285,28 +283,6 @@ final class GammaTemperatureService {
             if let migratedID = nextOwnership.first(where: { $0.value == snapshot.owner })?.key {
                 retain(snapshot, at: migratedID)
                 continue
-            }
-            guard livePhysicalIdentities.contains(snapshot.owner.physicalIdentity) else {
-                // Numeric route may already belong to a replacement monitor. Never write the
-                // departed owner's baseline to prove absence; simply release its journal.
-                continue
-            }
-            if nextOwnership.values.contains(where: {
-                $0.physicalIdentity == snapshot.owner.physicalIdentity
-                    && $0.profileIdentifier != snapshot.owner.profileIdentifier
-            }) {
-                // Same physical monitor, new ColorSync profile. The old profile's baseline is not
-                // valid under the new profile and must never be written into it.
-                continue
-            }
-            guard let baseline = snapshot.baseline else {
-                continue
-            }
-            do {
-                try io.write(baseline, snapshot.oldDisplayID)
-            } catch {
-                // A still-live departing effective target remains pending until a later reconcile.
-                retain(snapshot, at: snapshot.oldDisplayID)
             }
         }
 
@@ -346,8 +322,9 @@ final class GammaTemperatureService {
         let grouped = Dictionary(grouping: eligible, by: \.effectiveID)
         var result: [CGDirectDisplayID: GammaOwnership] = [:]
         for (effectiveID, members) in grouped {
-            guard let representative = members.first(where: { $0.id == effectiveID })
-                ?? members.sorted(by: { $0.persistentID < $1.persistentID }).first
+            guard let representative = members.first(where: {
+                $0.id == effectiveID && $0.mirrorMaster == nil
+            })
             else {
                 continue
             }

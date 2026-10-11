@@ -200,7 +200,7 @@ final class GammaTemperatureServiceTests: XCTestCase {
         XCTAssertEqual(fake.writeAttempts.map(\.displayID), [master.id, child.id])
     }
 
-    func testMirrorMasterChangeRestoresDepartingLiveMasterBeforeCapturingNewMaster() throws {
+    func testMirrorMasterChangeNeverWritesTheNewMirrorChild() {
         let masterA = display
         let childB = DisplayInfo(
             id: 8,
@@ -236,12 +236,42 @@ final class GammaTemperatureServiceTests: XCTestCase {
         fake.writeAttempts.removeAll()
         service.reconcileDisplayOwnership(displays: [childA, masterB])
 
-        let restore = try XCTUnwrap(fake.writeAttempts.first)
-        XCTAssertEqual(restore.displayID, masterA.id)
-        XCTAssertEqual(restore.tables, baselineA)
+        XCTAssertTrue(fake.writeAttempts.isEmpty, "the departing master is now a mirror child")
         _ = service.apply(displays: [childA, masterB], preferences: preferences)
         XCTAssertEqual(fake.readAttempts, [masterA.id, masterB.id])
         XCTAssertEqual(fake.writeAttempts.last?.displayID, masterB.id)
+    }
+
+    func testMovedOwnerBecomingMirrorChildDoesNotRestoreIntoRecycledRoute() {
+        let fake = FakeGammaIO()
+        fake.readResults = [.success(nonlinearTables())]
+        let service = GammaTemperatureService(io: fake.io)
+        _ = service.apply(displays: [display], preferences: warmedPreferences())
+        fake.writeAttempts.removeAll()
+        let replacement = DisplayInfo(id: display.id, name: "Replacement", persistentID: "replacement",
+                                      frameDescription: "test", isBuiltIn: false)
+        let master = DisplayInfo(id: 8, name: "Master", persistentID: "master",
+                                 frameDescription: "test", isBuiltIn: false)
+        let movedChild = DisplayInfo(id: 9, name: display.name, persistentID: display.key,
+                                     frameDescription: "test", isBuiltIn: false, mirrorMaster: master.id)
+
+        service.reconcileDisplayOwnership(displays: [replacement, master, movedChild])
+        service.restoreIfWritten()
+
+        XCTAssertTrue(fake.writeAttempts.isEmpty, "the old baseline belongs to neither effective route")
+        XCTAssertEqual(service.debugState.baselineCount, 0)
+    }
+
+    func testMissingMirrorMasterDoesNotBorrowChildIdentityForGammaOwnership() {
+        let fake = FakeGammaIO()
+        let service = GammaTemperatureService(io: fake.io)
+        let child = DisplayInfo(id: 8, name: "Child", persistentID: "child",
+                                frameDescription: "test", isBuiltIn: false, mirrorMaster: 7)
+
+        _ = service.apply(displays: [child], preferences: warmedPreferences(for: [child]))
+
+        XCTAssertTrue(fake.readAttempts.isEmpty)
+        XCTAssertTrue(fake.writeAttempts.isEmpty)
     }
 
     func testPendingRestoreIsDiscardedWhenOwnerLeavesBeforeRouteIsReused() {
