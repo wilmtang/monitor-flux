@@ -426,6 +426,7 @@ struct DisplayDetailView: View {
                     value: displayPreferences.gammaBrightness,
                     range: ControlRanges.gammaBrightnessPercent
                 ) { newValue in
+                    store.clearSchedulePreview()
                     store.updateDisplayPreferences(for: display) { displayPreferences in
                         displayPreferences.gammaBrightness = newValue
                     }

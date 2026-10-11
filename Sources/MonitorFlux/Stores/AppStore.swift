@@ -1197,6 +1197,7 @@ final class AppStore: ObservableObject {
     /// they actually change, so a software-zone drag doesn't hammer DDC with repeated zeros
     /// (and vice versa for gamma).
     func setUnifiedBrightness(_ position: Double, for display: DisplayInfo) {
+        clearSchedulePreview()
         applyUnifiedBrightness(position, for: display)
         // While following the built-in, a manual tweak on a follower re-anchors its offset
         // (the built-in's own writes trigger the follow pass inside `setNativeBrightness`).
@@ -2095,6 +2096,9 @@ final class AppStore: ObservableObject {
         for display: DisplayInfo,
         syncAcrossDisplays: Bool = true
     ) {
+        if syncAcrossDisplays {
+            clearSchedulePreview()
+        }
         applyHardwareContrast(value, for: display)
         guard syncAcrossDisplays else {
             return
@@ -2326,7 +2330,9 @@ final class AppStore: ObservableObject {
             let liveMinute = calendar.component(.hour, from: now) * 60
                 + calendar.component(.minute, from: now)
             hardwarePreviewJournal.begin(
-                liveTargets: previewTargets(from: schedulePreviewPlan(at: liveMinute))
+                liveTargets: currentPreviewTargets(from: plan),
+                scheduledTargets: previewTargets(from: schedulePreviewPlan(at: liveMinute)),
+                brightness: previewBrightness(from: plan, captureCurrent: true)
             )
         }
         hardwarePreviewJournal.updatePreviewTargets(previewTargets(from: plan))
@@ -2418,10 +2424,46 @@ final class AppStore: ObservableObject {
         let now = Date()
         let liveMinute = calendar.component(.hour, from: now) * 60
             + calendar.component(.minute, from: now)
-        hardwarePreviewJournal.rebaseLiveTargets(
-            previewTargets(from: schedulePreviewPlan(at: liveMinute))
-        )
+        let livePlan = schedulePreviewPlan(at: liveMinute)
+        hardwarePreviewJournal.rebaseLiveTargets(previewTargets(from: livePlan),
+            brightness: previewBrightness(from: livePlan, captureCurrent: false))
         applySchedulePreview(previewMinute)
+    }
+
+    private func currentPreviewTargets(from plan: SchedulePreview.Plan) -> [HardwarePreviewKey: Int] {
+        var targets = previewTargets(from: plan)
+        for key in targets.keys {
+            guard let display = displays.first(where: { $0.id == key.routingID && $0.key == key.persistentKey }) else {
+                continue
+            }
+            targets[key] = key.control == .brightness
+                ? Int((unifiedBrightness(for: display) * 100).rounded())
+                : displayPreferences(for: display).hardwareContrast
+        }
+        return targets
+    }
+
+    /// Journal the exact components the preview will override. Reconstructing them from a
+    /// rounded unified percent can change software dimming or an intentional mixed state.
+    private func previewBrightness(
+        from plan: SchedulePreview.Plan,
+        captureCurrent: Bool
+    ) -> [HardwarePreviewKey: HardwarePreviewJournal.Brightness] {
+        var result: [HardwarePreviewKey: HardwarePreviewJournal.Brightness] = [:]
+        for (key, target) in previewTargets(from: plan) where key.control == .brightness {
+            guard let display = displays.first(where: { $0.id == key.routingID && $0.key == key.persistentKey }) else {
+                continue
+            }
+            let routed = HybridBrightness.scheduledComponents(target: target,
+                mode: dimmingMode(for: display), hasHardwareControl: canUseDDC(for: display),
+                floor: softwareDimmingFloor(for: display))
+            let saved = displayPreferences(for: display)
+            result[key] = .init(
+                hardware: routed.hardware.map { captureCurrent ? saved.hardwareBrightness : $0 },
+                gamma: routed.gamma.map { captureCurrent ? saved.gammaBrightness : $0 }
+            )
+        }
+        return result
     }
 
     private func restoreHardwarePreview(
@@ -2436,7 +2478,16 @@ final class AppStore: ObservableObject {
             else { continue }
             switch key.control {
             case .brightness:
-                applyScheduledBrightness(entry.liveTarget, for: display)
+                if let brightness = entry.brightness {
+                    if let hardware = brightness.hardware {
+                        setHardwareBrightness(hardware, for: display)
+                    }
+                    if let gamma = brightness.gamma {
+                        updateDisplayPreferences(for: display) { $0.gammaBrightness = gamma }
+                    }
+                } else {
+                    applyScheduledBrightness(entry.liveTarget, for: display)
+                }
             case .contrast:
                 setHardwareContrast(entry.liveTarget, for: display, syncAcrossDisplays: false)
             }

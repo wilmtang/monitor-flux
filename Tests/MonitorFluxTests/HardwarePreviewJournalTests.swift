@@ -41,6 +41,25 @@ final class HardwarePreviewJournalTests: XCTestCase {
         XCTAssertEqual(journal.entries[second]?.liveTarget, 80)
     }
 
+    func testUnchangedScheduledOutputPreservesManualComponentsWhenAnInactivePhaseIsEdited() {
+        let key = makeKey(.brightness)
+        let components = HardwarePreviewJournal.Brightness(hardware: 23, gamma: 33)
+        var journal = HardwarePreviewJournal()
+        journal.begin(liveTargets: [key: 5], scheduledTargets: [key: 80], brightness: [key: components])
+        journal.updatePreviewTargets([key: 40])
+
+        journal.rebaseLiveTargets([key: 80], brightness: [key: .init(hardware: 73, gamma: 100)])
+
+        XCTAssertEqual(journal.entries[key]?.liveTarget, 5)
+        XCTAssertEqual(journal.entries[key]?.brightness, components)
+        journal.rebaseLiveTargets([key: 70], brightness: [key: .init(hardware: 60, gamma: 100)])
+        XCTAssertEqual(journal.entries[key]?.liveTarget, 70)
+        XCTAssertEqual(journal.end()[key]?.brightness, .init(hardware: 60, gamma: 100))
+        journal.begin(liveTargets: [key: 30])
+        journal.rebaseLiveTargets([key: 80])
+        XCTAssertEqual(journal.end()[key]?.liveTarget, 80, "a new transaction has no old scheduled target")
+    }
+
     private func makeKey(
         _ control: ScheduledHardware.Control,
         id: CGDirectDisplayID = 7,

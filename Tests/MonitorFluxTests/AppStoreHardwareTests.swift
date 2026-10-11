@@ -9,6 +9,85 @@ import XCTest
 
 @MainActor
 final class AppStoreHardwareTests: XCTestCase {
+    func testPreviewRestoresManualBrightnessAndContrastWithoutChangingScheduleTargets() {
+        withSafeAppStore { store in
+            let display = store.displays.first { $0.key == "mock-display-0" }!
+            store.updateDisplayPreferences(for: display) { p in
+                p.dimmingMode = .hardware
+                p.scheduleBrightness = true; p.scheduleContrast = true
+                p.dayBrightness = 80; p.sunsetBrightness = 80; p.nightBrightness = 80
+                p.dayContrast = 80; p.sunsetContrast = 80; p.nightContrast = 80
+            }
+            store.applyScheduledHardware()
+            store.setUnifiedBrightness(0.3, for: display)
+            store.setHardwareContrast(20, for: display)
+
+            store.previewScheduleColor(atMinute: 22 * 60, adoptClockMode: false)
+            store.clearSchedulePreview()
+            store.applyScheduledHardware()
+
+            XCTAssertEqual(store.displayPreferences(for: display).hardwareBrightness, 30)
+            XCTAssertEqual(store.displayPreferences(for: display).hardwareContrast, 20)
+            XCTAssertEqual(store.displayPreferences(for: display).dayBrightness, 80)
+        }
+    }
+
+    func testPreviewRestoresExactHybridAndSoftwareComponentsRatherThanRoundedPosition() {
+        withSafeAppStore { store in
+            let display = store.displays.first { $0.key == "mock-display-0" }!
+            for mode in [DimmingMode.automatic, .software] {
+                store.updateDisplayPreferences(for: display) { p in
+                    p.dimmingMode = mode
+                    p.scheduleBrightness = true
+                    p.dayBrightness = 80; p.sunsetBrightness = 80; p.nightBrightness = 80
+                    p.hardwareBrightness = 23; p.gammaBrightness = 33
+                }
+                store.previewScheduleColor(atMinute: 22 * 60, adoptClockMode: false)
+                store.clearSchedulePreview()
+
+                XCTAssertEqual(store.displayPreferences(for: display).hardwareBrightness, 23)
+                XCTAssertEqual(store.displayPreferences(for: display).gammaBrightness, 33)
+            }
+        }
+    }
+
+    func testInactivePhaseEditDuringPreviewKeepsTheHeldManualOverride() {
+        withSafeAppStore { store in
+            let display = store.displays.first { $0.key == "mock-display-0" }!
+            store.updateGlobalPreferences { $0.transitionMinutes = 0 }
+            store.updateDisplayPreferences(for: display) { p in
+                p.dimmingMode = .hardware
+                p.scheduleBrightness = true
+                p.dayBrightness = 80; p.sunsetBrightness = 80; p.nightBrightness = 80
+            }
+            store.applyScheduledHardware()
+            store.setUnifiedBrightness(0.3, for: display)
+            store.previewScheduleColor(atMinute: 22 * 60, adoptClockMode: false)
+            let inactive: WritableKeyPath<DisplayPreferences, Int> =
+                ColorSchedule.currentPhase(preferences: store.preferences) == .bedtime
+                    ? \.dayBrightness : \.nightBrightness
+            store.setScheduledTarget(40, keyPath: inactive, for: display)
+            store.clearSchedulePreview()
+
+            XCTAssertEqual(store.displayPreferences(for: display).hardwareBrightness, 30)
+        }
+    }
+
+    func testManualAdjustmentEndsPreviewBeforeAcceptingTheNewValue() {
+        withSafeAppStore { store in
+            let display = store.displays.first { $0.key == "mock-display-0" }!
+            store.updateDisplayPreferences(for: display) { p in
+                p.dimmingMode = .hardware; p.scheduleBrightness = true
+            }
+            store.previewScheduleColor(atMinute: 22 * 60, adoptClockMode: false)
+            store.setUnifiedBrightness(0.37, for: display)
+            store.clearSchedulePreview()
+
+            XCTAssertNil(store.schedulePreviewMinute)
+            XCTAssertEqual(store.displayPreferences(for: display).hardwareBrightness, 37)
+        }
+    }
+
     func testFailedNativeReadKeepsLastKnownLevelAndExposesRecovery() {
         let backend = ReadTestBacklight()
         withSafeAppStore(backend: backend) { store in
