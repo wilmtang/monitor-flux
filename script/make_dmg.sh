@@ -34,7 +34,7 @@ cleanup() {
 trap cleanup EXIT
 
 # 1. Build an optimized .app bundle (no launch). build_and_run.sh ad-hoc signs it.
-BUILD_CONFIG=release "$ROOT_DIR/script/build_and_run.sh" --bundle >/dev/null
+UNIVERSAL_BUILD=1 BUILD_CONFIG=release "$ROOT_DIR/script/build_and_run.sh" --bundle >/dev/null
 [ -d "$APP_BUNDLE" ] || { echo "error: $APP_BUNDLE was not built" >&2; exit 1; }
 APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST")"
 DMG_PATH="$ROOT_DIR/dist/$APP_NAME-$APP_VERSION.dmg"

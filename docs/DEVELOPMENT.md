@@ -107,7 +107,11 @@ which a pure SwiftPM package doesn't provide.
 
 ## Distributing (Developer ID signing + notarization)
 
-`./script/make_dmg.sh` with no arguments produces an **ad-hoc signed** `.dmg` — it works, but
+`./script/make_dmg.sh` builds a universal app with both arm64 and x86_64 slices and checks them
+before packaging. Interactive builds stay native for fast iteration; set `UNIVERSAL_BUILD=1`
+to verify a universal bundle locally without creating a DMG.
+
+With no signing arguments it produces an **ad-hoc signed** `.dmg` — it works, but
 Gatekeeper blocks a normal double-click (right-click ▸ Open the first time). For a
 double-click-to-open download, sign with a **Developer ID** certificate, notarize, and staple.
 

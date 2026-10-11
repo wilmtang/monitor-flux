@@ -36,8 +36,15 @@ esac
 
 # BUILD_CONFIG=release produces an optimized binary (used by make_dmg.sh); defaults to debug.
 BUILD_CONFIG="${BUILD_CONFIG:-debug}"
-swift build -c "$BUILD_CONFIG"
-BUILD_BINARY="$(swift build -c "$BUILD_CONFIG" --show-bin-path)/$APP_NAME"
+BUILD_ARGS=(-c "$BUILD_CONFIG")
+if [ "${UNIVERSAL_BUILD:-0}" = "1" ]; then
+  BUILD_ARGS+=(--arch arm64 --arch x86_64)
+fi
+swift build "${BUILD_ARGS[@]}"
+BUILD_BINARY="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)/$APP_NAME"
+if [ "${UNIVERSAL_BUILD:-0}" = "1" ]; then
+  /usr/bin/lipo "$BUILD_BINARY" -verify_arch arm64 x86_64
+fi
 
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_MACOS" "$APP_RESOURCES"

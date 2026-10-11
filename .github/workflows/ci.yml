@@ -38,6 +38,9 @@ jobs:
       - name: Build DMG
         run: APP_VERSION="${{ steps.version.outputs.value }}" ./script/make_dmg.sh
 
+      - name: Verify Apple Silicon and Intel slices
+        run: lipo dist/MonitorFlux.app/Contents/MacOS/MonitorFlux -verify_arch arm64 x86_64
+
       - name: Create or update GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
