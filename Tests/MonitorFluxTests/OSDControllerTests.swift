@@ -2,10 +2,33 @@
 // Copyright (C) 2026 wilmtang. Part of MonitorFlux, free software under the GNU
 // Affero General Public License v3.0 or later. See LICENSE. No warranty.
 
+import AppKit
 import XCTest
 @testable import MonitorFlux
 
 final class OSDControllerTests: XCTestCase {
+    @MainActor
+    func testOldFadeCompletionCannotHideARenewedPresentation() {
+        _ = NSApplication.shared
+        let panel = RecordingOSDPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+                                      styleMask: [.borderless], backing: .buffered, defer: false)
+        var completions: [@MainActor () -> Void] = []
+        let controller = OSDController(panel: panel, fadeAnimation: { _, completion in
+            completions.append(completion)
+        })
+        controller.show(.color, fraction: 0.3, onDisplay: nil)
+        controller.fadeOut()
+        controller.show(.contrast, fraction: 0.6, onDisplay: nil)
+
+        completions[0]()
+
+        XCTAssertEqual(panel.hideCount, 0, "old completion must not dismiss the newer bezel")
+        XCTAssertEqual(panel.alphaValue, 1)
+        controller.fadeOut()
+        completions[1]()
+        XCTAssertEqual(panel.hideCount, 1, "the current presentation still dismisses normally")
+    }
+
     func testVolumeOSDUsesNativeSpeakerGlyphLevels() {
         XCTAssertEqual(OSDController.Kind.volume.systemImage(fraction: 0), "speaker.slash.fill")
         XCTAssertEqual(OSDController.Kind.volume.systemImage(fraction: 0.2), "speaker.wave.1.fill")
@@ -31,4 +54,11 @@ final class OSDControllerTests: XCTestCase {
             XCTAssertNotEqual(before, after, "bar did not move for a step starting at \(start)")
         }
     }
+}
+
+@MainActor
+private final class RecordingOSDPanel: NSPanel {
+    var hideCount = 0
+    override func orderFrontRegardless() {} // No real window is shown during the unit test.
+    override func orderOut(_ sender: Any?) { hideCount += 1 }
 }

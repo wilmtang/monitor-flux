@@ -15,8 +15,16 @@ import SwiftUI
 /// unavailable.
 @MainActor
 final class OSDController {
+    typealias FadeAnimation = (NSPanel, @escaping @MainActor () -> Void) -> Void
     private var panel: NSPanel?
     private var hideWorkItem: DispatchWorkItem?
+    private var presentationRevision = 0
+    private let fadeAnimation: FadeAnimation
+
+    init(panel: NSPanel? = nil, fadeAnimation: FadeAnimation? = nil) {
+        self.panel = panel
+        self.fadeAnimation = fadeAnimation ?? Self.animateFade
+    }
 
     /// Where macOS puts its own bezel: OSDUIHelper's 200×200 window sits horizontally
     /// centered with its bottom edge exactly 140 pt above the screen's bottom edge
@@ -76,6 +84,7 @@ final class OSDController {
     /// Flash the OSD for `kind` at `fraction` (0...1) on the display with `displayID`
     /// (falling back to the main screen). Re-showing resets the auto-hide timer.
     func show(_ kind: Kind, fraction: Double, onDisplay displayID: CGDirectDisplayID?) {
+        presentationRevision += 1
         let clampedFraction = fraction.clamped(to: 0...1)
 
         // Use the native system bezel for brightness/contrast/volume. The screenshot-capture
@@ -129,28 +138,40 @@ final class OSDController {
             )
             panel.setFrameOrigin(origin)
         }
-        panel.alphaValue = 1
+        // Supersede any in-flight fade as well as its timer. Its completion is guarded below.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            panel.animator().alphaValue = 1
+        }
         panel.orderFrontRegardless()
 
         hideWorkItem?.cancel()
+        let revision = presentationRevision
         let item = DispatchWorkItem { [weak self] in
+            guard self?.presentationRevision == revision else { return }
             self?.fadeOut()
         }
         hideWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + (ProcessInfo.processInfo.environment["MONITORFLUX_OSD_HOLD"] == "1" ? 60 : 1.3), execute: item)
     }
 
-    private func fadeOut() {
+    func fadeOut() {
         guard let panel else {
             return
         }
+        let revision = presentationRevision
+        fadeAnimation(panel) { [weak self, weak panel] in
+            guard self?.presentationRevision == revision else { return }
+            panel?.orderOut(nil)
+        }
+    }
+
+    private static func animateFade(_ panel: NSPanel, completion: @escaping @MainActor () -> Void) {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.35
             panel.animator().alphaValue = 0
         } completionHandler: {
-            Task { @MainActor [weak panel] in
-                panel?.orderOut(nil)
-            }
+            Task { @MainActor in completion() }
         }
     }
 
