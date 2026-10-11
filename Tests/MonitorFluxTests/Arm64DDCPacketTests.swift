@@ -63,6 +63,13 @@ final class Arm64DDCPacketTests: XCTestCase {
         XCTAssertEqual(Arm64DDCBackend.serviceAssignments(scores: scores, serviceCount: 2), [1: 1, 2: 0])
     }
 
+    func testConstrainedModelMatchIsReservedBeforeABroaderModelMatch() {
+        // B rejects service 1's known serial; A has no serial and matches both models.
+        // A must not claim B's only eligible route just because A has the lower display ID.
+        let scores: [(id: CGDirectDisplayID, scores: [Int])] = [(1, [3, 3]), (2, [3, -1])]
+        XCTAssertEqual(Arm64DDCBackend.serviceAssignments(scores: scores, serviceCount: 2), [1: 1, 2: 0])
+    }
+
     func testIdenticalSeriallessDisplaysGetDistinctReservedServices() {
         let scores: [(id: CGDirectDisplayID, scores: [Int])] = [(2, [3, 3]), (1, [3, 3])]
         XCTAssertEqual(Arm64DDCBackend.serviceAssignments(scores: scores, serviceCount: 2), [1: 0, 2: 1])

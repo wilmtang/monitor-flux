@@ -163,11 +163,13 @@ struct Arm64DDCBackend: Sendable {
         var assignments: [CGDirectDisplayID: Int] = [:]
         var taken: Set<Int> = []
         let edges = scores.flatMap { display in
-            display.scores.prefix(serviceCount).enumerated().compactMap { index, score in
-                score > 0 ? (id: display.id, index: index, score: score) : nil
+            let alternatives = display.scores.prefix(serviceCount).filter { $0 > 0 }.count
+            return display.scores.prefix(serviceCount).enumerated().compactMap { index, score in
+                score > 0 ? (id: display.id, index: index, score: score, alternatives: alternatives) : nil
             }
         }.sorted {
             if $0.score != $1.score { return $0.score > $1.score }
+            if $0.alternatives != $1.alternatives { return $0.alternatives < $1.alternatives }
             if $0.id != $1.id { return $0.id < $1.id }
             return $0.index < $1.index
         }
