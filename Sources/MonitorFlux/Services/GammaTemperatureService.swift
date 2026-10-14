@@ -166,17 +166,6 @@ final class GammaTemperatureService {
         return "Applied to \(applied), failed \(failed)"
     }
 
-    /// Forget the per-display "already applied this adjustment" cache so the next `apply` writes
-    /// again even when the computed adjustment is unchanged. Used to re-assert our tables after
-    /// something else reset the LUT (wake from sleep, an ICC-profile change): `apply` normally
-    /// skips an identical adjustment, which would leave the screen un-warmed until the schedule
-    /// next crosses a step. Deliberately keeps `baselines` (re-reading them off a foreign/reset
-    /// table would capture a polluted baseline and compound warmth) and `lastSetTables` (conflict
-    /// detection still needs the last table we wrote to compare against).
-    func invalidateApplied() {
-        appliedAdjustments.removeAll()
-    }
-
     func restore() {
         AppLog.gamma.notice("Restored system color tables")
         io.resetColorSync()
@@ -215,11 +204,14 @@ final class GammaTemperatureService {
         }
     }
 
-    /// True when the current LUT for any display we've warmed no longer matches what we last
-    /// wrote — i.e. another app is also editing gamma and the two are fighting. Reading the
-    /// table is cheap and causes no flash. Returns false until we've written at least once.
-    func detectsForeignGammaChange(displays: [DisplayInfo]) -> Bool {
+    /// Read back our LUTs and forget only adjustments whose tables were actually replaced.
+    /// The next `apply` repairs those displays without rewriting unaffected monitors. Keep the
+    /// captured baselines: recapturing a reset/foreign table could compound warmth. A failed
+    /// read is not evidence of a reset and must not cause a blind write. Returns whether any
+    /// change was observed; callers decide whether it is transient recovery or a conflict.
+    func invalidateChangedTables(displays: [DisplayInfo]) -> Bool {
         ensureOwnershipIsCurrent(for: displays)
+        var changed = false
         for displayID in lastSetTables.keys {
             guard let lastSet = lastSetTables[displayID],
                   ownershipByDisplayID[displayID] == currentOwnershipByDisplayID[displayID],
@@ -230,10 +222,11 @@ final class GammaTemperatureService {
             if Self.channelsDiffer(current.red, lastSet.red)
                 || Self.channelsDiffer(current.green, lastSet.green)
                 || Self.channelsDiffer(current.blue, lastSet.blue) {
-                return true
+                appliedAdjustments[displayID] = nil
+                changed = true
             }
         }
-        return false
+        return changed
     }
 
     /// Whether two gamma channels differ beyond `tolerance` anywhere (pure, unit-tested).

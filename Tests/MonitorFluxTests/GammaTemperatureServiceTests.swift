@@ -148,6 +148,78 @@ final class GammaTemperatureServiceTests: XCTestCase {
         XCTAssertEqual(fake.writeAttempts.count, 1, "the migrated applied adjustment remains authoritative")
     }
 
+    func testLateResetRepairsOnlyChangedMonitorFromOriginalBaseline() throws {
+        let other = DisplayInfo(id: 8, name: "Other", persistentID: "other",
+                                frameDescription: "test", isBuiltIn: false)
+        let baseline = nonlinearTables()
+        let fake = FakeGammaIO()
+        fake.tablesByID = [display.id: baseline, other.id: alternateTables()]
+        let service = GammaTemperatureService(io: fake.io)
+        let displays = [display, other]
+        let preferences = warmedPreferences(for: displays)
+        _ = service.apply(displays: displays, preferences: preferences)
+        let originalWrite = try XCTUnwrap(fake.writeAttempts.first)
+        fake.writeAttempts.removeAll()
+
+        XCTAssertFalse(service.invalidateChangedTables(displays: displays))
+        _ = service.apply(displays: displays, preferences: preferences)
+        XCTAssertTrue(fake.writeAttempts.isEmpty, "clean read-back must not flicker either monitor")
+
+        // WindowServer resets one monitor after the first successful, verified adjustment.
+        fake.tablesByID[display.id] = baseline
+        XCTAssertTrue(service.invalidateChangedTables(displays: displays))
+        _ = service.apply(displays: displays, preferences: preferences)
+
+        XCTAssertEqual(fake.writeAttempts.map(\.displayID), [display.id])
+        XCTAssertEqual(fake.writeAttempts.first?.tables, originalWrite.tables,
+                       "recovery must neither compound warmth nor recapture the reset table")
+        XCTAssertEqual(fake.resetCount, 1, "recovery must not globally reset the other screens")
+        fake.writeAttempts.removeAll()
+        XCTAssertFalse(service.invalidateChangedTables(displays: displays))
+        _ = service.apply(displays: displays, preferences: preferences)
+        XCTAssertTrue(fake.writeAttempts.isEmpty)
+
+        service.restoreIfWritten()
+        XCTAssertEqual(fake.tablesByID[display.id], baseline, "the original calibration survives recovery")
+    }
+
+    func testOneRecoveryPassRepairsEveryDirtyDisplay() {
+        let other = DisplayInfo(id: 8, name: "Other", persistentID: "other",
+                                frameDescription: "test", isBuiltIn: false)
+        let fake = FakeGammaIO()
+        fake.tablesByID = [display.id: nonlinearTables(), other.id: alternateTables()]
+        let service = GammaTemperatureService(io: fake.io)
+        let displays = [display, other]
+        let preferences = warmedPreferences(for: displays)
+        _ = service.apply(displays: displays, preferences: preferences)
+        fake.writeAttempts.removeAll()
+        fake.tablesByID = [display.id: nonlinearTables(), other.id: alternateTables()]
+
+        XCTAssertTrue(service.invalidateChangedTables(displays: displays))
+        _ = service.apply(displays: displays, preferences: preferences)
+
+        XCTAssertEqual(fake.writeAttempts.map(\.displayID), [display.id, other.id])
+    }
+
+    func testReadBackFailureDoesNotBlindlyRewriteAnAppliedDisplay() {
+        let fake = FakeGammaIO()
+        fake.tablesByID[display.id] = nonlinearTables()
+        let service = GammaTemperatureService(io: fake.io)
+        let preferences = warmedPreferences()
+        _ = service.apply(displays: [display], preferences: preferences)
+        fake.writeAttempts.removeAll()
+        fake.readResults = [.failure(FakeError.read)]
+
+        XCTAssertFalse(service.invalidateChangedTables(displays: [display]))
+        _ = service.apply(displays: [display], preferences: preferences)
+        XCTAssertTrue(fake.writeAttempts.isEmpty)
+
+        fake.tablesByID[display.id] = nonlinearTables()
+        XCTAssertTrue(service.invalidateChangedTables(displays: [display]))
+        _ = service.apply(displays: [display], preferences: preferences)
+        XCTAssertEqual(fake.writeAttempts.count, 1, "a subsequent successful read still detects the reset")
+    }
+
     func testProfileChangeDiscardsOldBaselineAndReadsNewProfileBeforeAdjustment() throws {
         let oldBaseline = nonlinearTables()
         let newBaseline = alternateTables()
@@ -394,6 +466,7 @@ private final class FakeGammaIO {
     var readCount = 0
     var readAttempts: [CGDirectDisplayID] = []
     var readResults: [Result<GammaTables, Error>] = []
+    var tablesByID: [CGDirectDisplayID: GammaTables] = [:]
     var failNextWrites = 0
     var writeAttempts: [WriteAttempt] = []
     var profileIdentifiers: [CGDirectDisplayID: String] = [:]
@@ -403,7 +476,14 @@ private final class FakeGammaIO {
         read: { [unowned self] displayID in
             readCount += 1
             readAttempts.append(displayID)
-            return try readResults.removeFirst().get()
+            if !readResults.isEmpty {
+                return try readResults.removeFirst().get()
+            }
+            guard let tables = tablesByID[displayID] else {
+                XCTFail("unexpected gamma read for display \(displayID)")
+                throw FakeError.read
+            }
+            return tables
         },
         write: { [unowned self] tables, displayID in
             writeAttempts.append(WriteAttempt(displayID: displayID, tables: tables))
@@ -411,6 +491,7 @@ private final class FakeGammaIO {
                 failNextWrites -= 1
                 throw FakeError.write
             }
+            tablesByID[displayID] = tables
         },
         profileIdentifier: { [unowned self] displayID in
             profileIdentifiers[displayID, default: "profile-default"]

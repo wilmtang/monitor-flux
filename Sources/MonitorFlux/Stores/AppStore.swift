@@ -153,6 +153,7 @@ final class AppStore: ObservableObject {
     private let hotKeyCenter = HotKeyCenter()
     private let shortcutRecordingSession = ShortcutRecordingSession()
     private let gammaService = GammaTemperatureService()
+    private let gammaRecovery = GammaRecoveryScheduler()
     /// Software dimming for AirPlay/virtual displays, which ignore gamma (see `ShadeController`).
     private let shadeController = ShadeController()
     /// Builds and re-anchors the settings and onboarding windows (see `WindowCoordinator`).
@@ -739,6 +740,7 @@ final class AppStore: ObservableObject {
     }
 
     private func beginTopologySettlement() {
+        gammaRecovery.cancel()
         // Every callback invalidates any older idle completion, including while the barrier
         // is already held. That completion must not bypass the newest callback's quiet period.
         topologyRefreshRevision += 1
@@ -792,6 +794,28 @@ final class AppStore: ObservableObject {
         if pendingGammaRestore {
             pendingGammaRestore = false
             restoreColorTables()
+        } else {
+            startGammaRecovery()
+        }
+    }
+
+    private func startGammaRecovery() {
+        guard !safeMode, preferences.mayWriteGamma else { return }
+        gammaRecovery.start { [weak self] in
+            guard let self else { return }
+            guard !self.topologyIsSettling, self.preferences.mayWriteGamma else {
+                self.gammaRecovery.cancel()
+                return
+            }
+            // A profile can finish changing after the initial quiet period. Rebind before
+            // reading or writing so a retry never applies the previous profile's baseline.
+            self.gammaService.reconcileDisplayOwnership(displays: self.displays)
+            if self.gammaService.invalidateChangedTables(displays: self.displays) {
+                AppLog.gamma.notice("Color table reset after display change; reapplying affected displays")
+            }
+            // Also retries an initial read/write failure (which has no applied cache entry).
+            // Clean displays stay cached. Preview and current preferences still own the target.
+            self.reconcileColor()
         }
     }
 
@@ -2147,6 +2171,7 @@ final class AppStore: ObservableObject {
     /// exit. Stop all replay first, then restore only physical/profile owners still online.
     func prepareForTermination() {
         flushPendingPreferencesSave()
+        gammaRecovery.cancel()
         timer?.invalidate()
         followTimer?.invalidate()
         displayRefreshGeneration += 1
@@ -2163,6 +2188,7 @@ final class AppStore: ObservableObject {
     }
 
     func restoreColorTables() {
+        gammaRecovery.cancel()
         guard !topologyIsSettling else {
             pendingGammaRestore = true
             return
@@ -2249,15 +2275,12 @@ final class AppStore: ObservableObject {
         }
         // Require two consecutive dirty reads before declaring a conflict. A single dirty read is
         // ambiguous — waking from sleep or an ICC-profile change can momentarily leave the LUT
-        // differing from what we last wrote. On a dirty read we drop the "already applied" cache so
+        // differing from what we last wrote. On a dirty read we drop that display's apply cache so
         // the reconcileColor that always follows this call re-writes our table (it would otherwise
         // skip an unchanged adjustment); a one-shot difference is then clean by the next check and
         // the streak resets. A persistent foreign writer re-dirties between our write and the next
         // read, so it still trips the banner within ~2 timer cycles — an acceptable steady-state delay.
-        let dirty = gammaService.detectsForeignGammaChange(displays: displays)
-        if dirty {
-            gammaService.invalidateApplied()
-        }
+        let dirty = gammaService.invalidateChangedTables(displays: displays)
         gammaConflictStreak = dirty ? gammaConflictStreak + 1 : 0
         let detected = gammaConflictStreak >= 2
         let wasDetected = gammaConflictDetected

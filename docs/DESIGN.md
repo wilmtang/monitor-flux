@@ -25,6 +25,12 @@ These hold across every feature below. Breaking one is a bug, not a trade-off.
   persistent live key, and control. The executor is globally serial, retains only the latest
   pending value per key, gives unrelated keys fair turns, and enforces the 45 ms per-key start
   interval; stale completions never update accepted/failure state.
+  After settlement, gamma is read back every 500 ms for at most 10 seconds, catching late
+  color-table resets and retrying initial read/write failures without waiting for the minute
+  timer. Only displays with changed tables lose their applied cache; clean monitors are never
+  rewritten by a check, and captured calibration baselines are preserved. New reconfiguration,
+  sleep, explicit color restore, and quit cancel the recovery window. These short-lived checks
+  do not advance the persistent gamma-conflict streak.
 - **Never fully black from the everyday controls.** The unified Brightness slider and the bare
   media keys bottom out at a readable floor (gamma 15%, AirPlay shade 85% cap). Full black is
   only reachable via the per-display Advanced **Allow dimming to black** opt-in.
