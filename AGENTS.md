@@ -4,6 +4,27 @@ This repo is a SwiftPM macOS app. Treat display control as a high-risk surface:
 small mistakes can flicker monitors, leave gamma tables altered, or send bad DDC
 commands to hardware.
 
+## Commit workflow
+
+A request to change code includes authorization to make local commits. Commit automatically;
+do not wait for a separate commit request or confirmation unless the user explicitly asks to
+leave the work uncommitted.
+
+- Commit each completed independent unit of work before starting another or handing off.
+  Keep each commit focused, with its tests and related documentation together.
+- Run the checks appropriate to the change before committing. Do not commit knowingly broken
+  or incomplete work merely to satisfy this rule; explain any unfinished work and verification
+  gaps in the handoff.
+- Stage only the files or hunks belonging to the task. Preserve unrelated user-owned changes
+  and never bundle them into a commit without explicit authorization.
+- Use a lowercase Conventional Commit subject: `<type>: <concise lowercase summary>`. Add a
+  body when it records useful context, constraints, or verification the subject cannot convey;
+  report only checks actually run and their results.
+- Pass multi-paragraph commit bodies with repeated `-m` arguments or `-F`; never embed literal
+  `\n` escapes in a shell argument. Inspect `git log -1 --format=raw` after committing.
+- Include the commit hash and working-tree status in the handoff. Local commit authorization
+  does not authorize pushing, tagging, releasing, or merging; those require an explicit request.
+
 ## Commands
 
 - Build and run the app bundle: `./script/build_and_run.sh`
