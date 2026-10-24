@@ -226,6 +226,7 @@ struct SettingsView: View {
 
     @MainActor
     private func exportSettings() {
+        guard !UITestPresentation.isEnabled else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "MonitorFlux-Settings.json"
@@ -243,6 +244,7 @@ struct SettingsView: View {
 
     @MainActor
     private func exportOriginalSettings() {
+        guard !UITestPresentation.isEnabled else { return }
         guard let data = store.originalCorruptPreferencesData() else {
             settingsTransferMessage = "The original settings are no longer available."
             return
@@ -263,6 +265,7 @@ struct SettingsView: View {
 
     @MainActor
     private func importSettings() {
+        guard !UITestPresentation.isEnabled else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.canChooseDirectories = false

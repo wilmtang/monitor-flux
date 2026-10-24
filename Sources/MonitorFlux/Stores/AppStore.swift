@@ -216,7 +216,7 @@ final class AppStore: ObservableObject {
         self.nativeBrightnessBackend = nativeBrightnessBackend
         self.ddcWriteScheduler = ddcWriteScheduler ?? DDCWriteScheduler()
         let environment = ProcessInfo.processInfo.environment
-        safeMode = environment["MONITORFLUX_SAFE_MODE"] == "1"
+        safeMode = LaunchEnvironment.usesSafeMode(environment)
         persistenceSuppressed = LaunchEnvironment.suppressesPersistence(environment)
         shortcutWarningDemo = environment["MONITORFLUX_SHORTCUT_WARNING_DEMO"]
         let preferencesLoad = PreferencesStore.load()
@@ -1479,6 +1479,10 @@ final class AppStore: ObservableObject {
     /// its own, but parks the app at the end of the ⌘-Tab list; `promoteInAppSwitcher` fixes
     /// the ordering through the same smoothing pass.
     private func refreshActivationPolicyKeepingWindowFront() {
+        if UITestPresentation.isEnabled {
+            refreshActivationPolicy()
+            return
+        }
         let willBeRegular = showsDockIcon && windows.isMainWindowVisible
         let wasRegular = NSApp.activationPolicy() == .regular
         guard willBeRegular != wasRegular,
@@ -1617,6 +1621,10 @@ final class AppStore: ObservableObject {
         if activating {
             windows.activateMainWindow()
         }
+    }
+
+    func showQuickControlsTestWindow() {
+        windows.showQuickControlsTestWindow(store: self)
     }
 
     /// Show the first-run welcome. Marked seen the moment it appears so it never pops twice —
@@ -1776,6 +1784,7 @@ final class AppStore: ObservableObject {
     /// Show the system Accessibility prompt (only fires the first time per app identity) and
     /// open the Accessibility settings pane, so the user can grant it either way.
     func requestAccessibility() {
+        guard !UITestPresentation.isEnabled else { return }
         keyboardService.requestAccessibilityPermission()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)

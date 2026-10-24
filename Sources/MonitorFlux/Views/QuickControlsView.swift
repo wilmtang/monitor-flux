@@ -109,7 +109,10 @@ struct QuickControlsView: View {
     }
 
     private var popupVisibleFrameHeight: CGFloat {
-        NSApp.keyWindow?.screen?.visibleFrame.height
+        if UITestPresentation.isEnabled {
+            return UITestPresentation.screen?.visibleFrame.height ?? 500
+        }
+        return NSApp.keyWindow?.screen?.visibleFrame.height
             ?? NSScreen.main?.visibleFrame.height
             ?? 500
     }
@@ -795,6 +798,10 @@ private func popupCardBackground() -> some View {
 /// width gate keeps us from also closing the tiny status-item windows that back the icon.
 @MainActor
 func dismissMenuBarPopup() {
+    if UITestPresentation.isEnabled {
+        closeMenuBarPopupWindows()
+        return
+    }
     if let button = menuBarStatusButton() {
         // Let the status item perform its normal toggle first. Closing the panel directly
         // bypasses SwiftUI's MenuBarExtra state and can leave the menu-bar icon highlighted.
@@ -817,6 +824,7 @@ func dismissMenuBarPopup() {
 /// so this performs the same click the user would on the status item.
 @MainActor
 func openMenuBarPopup() {
+    guard !UITestPresentation.isEnabled else { return }
     menuBarStatusButton()?.performClick(nil)
 }
 

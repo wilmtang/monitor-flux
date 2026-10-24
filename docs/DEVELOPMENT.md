@@ -32,15 +32,21 @@ The dev scripts set it for you:
 |---|---|---|
 | `./script/build_and_run.sh` | live | **yes** — for actually using the app |
 | `./script/build_and_run.sh --safe` | safe | no |
+| `./script/build_and_run.sh --test` | isolated UI test | no |
 | `./script/build_and_run.sh --verify` | safe | no |
 | `./script/smoke_test.sh` | safe | no |
+| `swift test` | n/a | no (never launches the app) |
 
 `--verify` and `smoke_test.sh` also use a separate bundle identifier/defaults domain, set
-`MONITORFLUX_SUPPRESS_PERSISTENCE=1`, and terminate only the process each script launched. They do
+`MONITORFLUX_SUPPRESS_PERSISTENCE=1`, and terminate only the process each script launched. They also
+enable `MONITORFLUX_TEST=1` through `launch_test_app.swift`. Test mode implies safe mode and
+suppressed persistence even when those flags are omitted. Settings, onboarding, popup-content,
+and OSD fixtures are placed on the **non-primary, unmirrored built-in display before showing**,
+without activation. A missing/primary/mirrored built-in refuses the launch; there is no fallback
+to the work display. Losing the eligible screen terminates the test instance. These launches do
 not consume onboarding, write the main-window autosave frame, or stop an already-running copy.
 Interactive `--safe` deliberately keeps normal preference persistence; safe mode is a hardware-write
 guard, not a disposable profile.
-| `swift test` | n/a | no (never launches the app) |
 
 To set it by hand: `MONITORFLUX_SAFE_MODE=1 open -n dist/MonitorFlux.app` (`open` forwards the
 shell environment to the launched app). Live `run` is intentionally *not* safe — that's when you
@@ -48,22 +54,45 @@ want MonitorFlux to actually control your displays.
 
 ## UI test / screenshot hooks
 
+Use `./script/build_and_run.sh --test` for background captures. It creates an isolated
+`MonitorFlux-Test.app` and prints the child PID; terminate that PID after capture, never a
+same-name running user app. The default opens the settings window; set `MONITORFLUX_OPEN_MAIN=0`
+for popup/OSD/onboarding-only fixtures. The real system popup and native OSD are replaced with
+the same popup content/custom OSD in test panels, so these captures do not prove native menu-bar
+anchoring or native bezel behavior. Window shortcuts and activation/⌘-Tab tests require a
+separately coordinated interactive run; test mode never activates, even with `OPEN_MAIN=activate`.
+File dialogs, permission requests, and links that open System Settings are inert in test mode:
+their system-owned windows cannot be placed by the app. Self-snapshots require Screen Recording
+permission to be granted beforehand; test mode refuses capture instead of requesting it.
+
+Placement verification (2026-10-24): 362 unit tests (two optional probes skipped, no failures)
+and the strict Swift build passed. A combined background capture showed settings (800×652),
+onboarding (460×488), popup content (312×586), and custom OSD (200×200) wholly on the secondary
+built-in display. All four window-ID screenshots were inspected, and the foreground process
+remained unchanged through forced Dock policy changes and an `OPEN_MAIN=activate` request.
+The isolated launch verifier passed on that arrangement. After the host changed to a built-in-only
+primary screen, final verify/smoke attempts correctly refused at preflight; the full reopen/Dock
+smoke matrix remains to be run with a secondary built-in display. These checks do not establish
+native menu-bar anchoring, native OSD appearance, interactive keyboard behavior, or physical
+display-disconnect timing.
+
 Launch-time environment variables that jump the app straight into a state, so a screenshot or
 smoke run doesn't have to script the sidebar. All are read once at launch. Combine freely, e.g.
-`MONITORFLUX_SAFE_MODE=1 MONITORFLUX_FAKE_DISPLAYS=2 MONITORFLUX_SELECT=display
+`MONITORFLUX_TEST=1 MONITORFLUX_FAKE_DISPLAYS=2 MONITORFLUX_SELECT=display
 MONITORFLUX_OPEN_MAIN=1`.
 
 | Variable | Value | Effect |
 |---|---|---|
-| `MONITORFLUX_OPEN_MAIN` | `1` / `reopen` / `activate` | open the main window on launch (`reopen` = open, close, reopen — the Settings-again path; `activate` opens it key/active, the only way window-scoped shortcuts like ⌘+/⌘−/⌘0 and ⌃⌘S can fire — it steals focus, so verification only) |
+| `MONITORFLUX_TEST` | `1` | non-activating, hardware-safe, nonpersistent UI fixtures on the non-primary built-in display only; automatically set by the test launcher |
+| `MONITORFLUX_OPEN_MAIN` | `1` / `reopen` / `activate` | open the main window on launch; `reopen` closes and reopens it. Test mode treats `activate` as non-activating too |
 | `MONITORFLUX_SELECT` | `general` / `keyboard` / `color` / `diagnostics` / `display` / `display:<name>` | select a sidebar pane (`display` = first external; `display:<substr>` targets one by name) |
 | `MONITORFLUX_FAKE_DISPLAYS` | count (1–4) | inject mock displays (index 0 DDC, 1 non-DDC, 2 AirPlay/virtual…) alongside the real ones |
 | `MONITORFLUX_EXPAND_ADVANCED` | `1` | force a display pane's Advanced block open (persisted toggle is bypassed for the shot) |
 | `MONITORFLUX_SCROLL_TO` | `warmth` / `brightness` / `advanced` / `schedule` | scroll a display pane's section into view on launch, so below-the-fold content (e.g. the schedule charts) is captured by window id with no live-UI scrolling; pair with `EXPAND_ADVANCED` for the `advanced`/`schedule` anchors |
 | `MONITORFLUX_SNAPSHOT` | `<path>` / `1` | capture the settings window's *own* pixels to a PNG (ScreenCaptureKit) then quit — a faithful, self-contained shot with no external capture script and no live-UI control; frame it with `SELECT` / `EXPAND_ADVANCED` / `SCROLL_TO`. `1` → a default temp path. **Needs the app to hold Screen Recording permission** (the first run registers it and may return nothing; grant it once, then it's reliable) |
 | `MONITORFLUX_ZOOM_STEP` | `0`–`8` | settings-window zoom step |
-| `MONITORFLUX_OPEN_POPUP` | `1` | open the menu-bar popup |
-| `MONITORFLUX_SHOW_OSD` / `MONITORFLUX_OSD_FRACTION` / `MONITORFLUX_OSD_HOLD` | — / 0…1 / `1` | drive the OSD bezel for capture (`OSD_HOLD` keeps it up ~60 s) |
+| `MONITORFLUX_OPEN_POPUP` | `1` | in test mode, show popup content in a background panel on the built-in display |
+| `MONITORFLUX_SHOW_OSD` / `MONITORFLUX_OSD_FRACTION` / `MONITORFLUX_OSD_HOLD` | — / 0…1 / `1` | drive the OSD bezel for capture; test mode always uses the custom panel on the built-in (`OSD_HOLD` keeps it up ~60 s) |
 | `MONITORFLUX_FORCE_DOCK` / `MONITORFLUX_DOCK_OFF_AFTER` / `MONITORFLUX_DOCK_ON_AFTER` | on-off / seconds / seconds | force Dock presence / drop it after a delay / raise it after a delay (the two `_AFTER` hooks drive the real toggle for a recording, with persistence suppressed) |
 | `MONITORFLUX_LOCATION_DEMO` / `MONITORFLUX_LOCATION_QUERY` | search query / prefix | pin a searched place in Follow-sunset (`tokyo` trips the traveling hint on a Pacific-time Mac) / open the Location row mid-search showing the suggestion list. Both in-memory only; pair with `SELECT=color SCROLL_TO=schedule` |
 | `MONITORFLUX_SHOW_ONBOARDING` / `MONITORFLUX_ONBOARDING_PAGE` | `1` / page index | show onboarding at a given page |
@@ -99,7 +128,7 @@ regressions unit tests can't (not opening, opening blank/duplicated/off-screen):
   Foreground vs UIElement with the window on screen either way.
 
 For each it asserts via `CGWindowList` that exactly one sizable window is on screen **and
-substantially within a display** — the containment check is what catches a reopened window that
+contained on the non-primary built-in display** — the containment check is what catches a reopened window that
 orders front off-screen or oversized. A passing smoke test checks *geometry only*; it does not
 prove the window rendered, so screenshot and read the actual window for content. Deeper "a
 control exists and moving it changes state" assertions need XCUITest (an Xcode UITest target),

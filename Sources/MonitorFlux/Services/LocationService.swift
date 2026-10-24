@@ -37,6 +37,7 @@ final class LocationService: NSObject, ObservableObject {
 
     /// Ask for permission if needed, then fetch a single location.
     func request() {
+        guard !UITestPresentation.isEnabled else { return }
         switch manager.authorizationStatus {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()

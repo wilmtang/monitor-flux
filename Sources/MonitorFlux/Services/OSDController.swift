@@ -84,15 +84,24 @@ final class OSDController {
     /// Flash the OSD for `kind` at `fraction` (0...1) on the display with `displayID`
     /// (falling back to the main screen). Re-showing resets the auto-hide timer.
     func show(_ kind: Kind, fraction: Double, onDisplay displayID: CGDirectDisplayID?) {
+        let targetID: CGDirectDisplayID?
+        if UITestPresentation.isEnabled {
+            guard let screen = UITestPresentation.screen,
+                  let id = UITestPresentation.displayID(for: screen) else { return }
+            targetID = id
+        } else {
+            targetID = displayID
+        }
         presentationRevision += 1
         let clampedFraction = fraction.clamped(to: 0...1)
 
         // Use the native system bezel for brightness/contrast/volume. The screenshot-capture
         // hook forces the custom panel (the native bezel can't be held on screen or captured by
         // window id), so UI verification still works.
-        let wantsCapture = ProcessInfo.processInfo.environment["MONITORFLUX_OSD_HOLD"] == "1"
+        let wantsCapture = UITestPresentation.isEnabled
+            || ProcessInfo.processInfo.environment["MONITORFLUX_OSD_HOLD"] == "1"
         if !wantsCapture, let nativeImage = kind.nativeImage {
-            let id = displayID ?? CGMainDisplayID()
+            let id = targetID ?? CGMainDisplayID()
             let image: NativeOSD.Image = (kind == .volume && clampedFraction <= 0) ? .speakerMuted : nativeImage
             if NativeOSD.show(image, onDisplay: id, filled: Int((clampedFraction * 100).rounded()), total: 100) {
                 // Native bezel shown; tear down any leftover custom panel so the two can't overlap.
@@ -108,7 +117,7 @@ final class OSDController {
         // `makePanel`'s level), so a lingering brightness bezel just fades out underneath. We do
         // *not* ask OSDManager to dismiss it: `fadeClassicImageOnDisplay:` re-displays a bezel
         // that's already mid-fade at full opacity first, which reads as a blink.
-        showCustomPanel(kind, fraction: clampedFraction, onDisplay: displayID)
+        showCustomPanel(kind, fraction: clampedFraction, onDisplay: targetID)
     }
 
     /// The custom floating panel — used for color/warmth, the screenshot-capture hook, and as a
@@ -129,7 +138,16 @@ final class OSDController {
         )
         (panel.contentView as? NSHostingView<OSDView>)?.rootView = view
 
-        let screen = displayID.flatMap(Self.screen(for:)) ?? NSScreen.main
+        let screen: NSScreen?
+        if UITestPresentation.isEnabled {
+            guard let target = UITestPresentation.screen else {
+                panel.orderOut(nil)
+                return
+            }
+            screen = target
+        } else {
+            screen = displayID.flatMap(Self.screen(for:)) ?? NSScreen.main
+        }
         if let screen {
             let size = panel.frame.size
             let origin = NSPoint(
@@ -137,6 +155,10 @@ final class OSDController {
                 y: screen.frame.minY + Self.nativeBezelBottomGap
             )
             panel.setFrameOrigin(origin)
+            if UITestPresentation.isEnabled, !screen.visibleFrame.contains(panel.frame) {
+                panel.orderOut(nil)
+                return
+            }
         }
         // Supersede any in-flight fade as well as its timer. Its completion is guarded below.
         NSAnimationContext.runAnimationGroup { context in

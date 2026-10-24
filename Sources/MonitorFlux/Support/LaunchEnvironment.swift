@@ -11,6 +11,14 @@ import Foundation
 enum LaunchEnvironment {
     static let suppressPersistenceKey = "MONITORFLUX_SUPPRESS_PERSISTENCE"
 
+    static func isUITest(_ environment: [String: String]) -> Bool {
+        environment["MONITORFLUX_TEST"] == "1"
+    }
+
+    static func usesSafeMode(_ environment: [String: String]) -> Bool {
+        isUITest(environment) || environment["MONITORFLUX_SAFE_MODE"] == "1"
+    }
+
     private static let persistenceMutatingHooks = [
         "MONITORFLUX_ZOOM_STEP",
         "MONITORFLUX_FAKE_DISPLAYS",
@@ -31,7 +39,7 @@ enum LaunchEnvironment {
     ]
 
     static func suppressesPersistence(_ environment: [String: String]) -> Bool {
-        environment[suppressPersistenceKey] == "1"
+        isUITest(environment) || environment[suppressPersistenceKey] == "1"
             || persistenceMutatingHooks.contains { environment[$0] != nil }
     }
 }

@@ -15,6 +15,7 @@ final class WindowCoordinator {
     /// key-window observers compare against this to scope their behavior to our window.
     private(set) var mainWindow: MainWindow?
     private var onboardingWindow: NSWindow?
+    private var quickControlsTestWindow: NSPanel?
 
     /// Whether the settings window is currently on screen. Drives the "Show in Dock" policy:
     /// the Dock icon appears with the window and goes away when it closes.
@@ -38,8 +39,12 @@ final class WindowCoordinator {
         // Reopening a closed window, or restoring a frame saved on a now-disconnected
         // display, can leave it sized or positioned off every screen — it orders front
         // but is invisible, so "Settings" looks like it does nothing. Re-anchor first.
-        ensureWindowIsUsable(window)
-        if activating {
+        if UITestPresentation.isEnabled {
+            guard UITestPresentation.place(window) else { return }
+        } else {
+            ensureWindowIsUsable(window)
+        }
+        if activating && !UITestPresentation.isEnabled {
             window.allowsActivation = true
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
@@ -59,7 +64,7 @@ final class WindowCoordinator {
     /// to `.regular`. Split out from `showMainWindow` so the activation lands after the policy
     /// registration — see `docs/DESIGN.md` "⌘-Tab switcher promotion".
     func activateMainWindow() {
-        guard let window = mainWindow else { return }
+        guard !UITestPresentation.isEnabled, let window = mainWindow else { return }
         window.allowsActivation = true
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -109,10 +114,37 @@ final class WindowCoordinator {
     func showOnboarding(store: AppStore) {
         let window = onboardingWindow ?? makeOnboardingWindow(store: store)
         onboardingWindow = window
+        if UITestPresentation.isEnabled {
+            guard UITestPresentation.place(window) else { return }
+            window.orderFront(nil)
+            return
+        }
         NSApp.activate(ignoringOtherApps: true)
         window.center()
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
+    }
+
+    /// Render the real popup content without clicking the status item on the work display.
+    /// This verifies content/layout, not MenuBarExtra's anchoring or activation behavior.
+    func showQuickControlsTestWindow(store: AppStore) {
+        guard UITestPresentation.isEnabled, UITestPresentation.screen != nil else { return }
+        let panel: NSPanel
+        if let existing = quickControlsTestWindow {
+            panel = existing
+        } else {
+            let controller = NSHostingController(rootView: QuickControlsView()
+                .environmentObject(store).fixedSize())
+            panel = NSPanel(contentViewController: controller)
+            panel.styleMask = [.borderless, .nonactivatingPanel]
+            panel.title = "MonitorFlux popup fixture"
+            panel.isReleasedWhenClosed = false
+            panel.hidesOnDeactivate = false
+            panel.setContentSize(controller.view.fittingSize)
+            quickControlsTestWindow = panel
+        }
+        guard UITestPresentation.place(panel) else { return }
+        panel.orderFront(nil)
     }
 
     /// Dismiss the welcome window (from a button or the close box).
@@ -135,6 +167,11 @@ final class WindowCoordinator {
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         window.isRestorable = false
+        if UITestPresentation.isEnabled {
+            // Establish the fixed SwiftUI content size before the placement guard; AppKit's
+            // provisional controller frame can otherwise be zero until the window is shown.
+            window.setContentSize(controller.view.fittingSize)
+        }
         window.center()
         return window
     }

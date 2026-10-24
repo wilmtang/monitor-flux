@@ -19,6 +19,10 @@ if [ "$MODE" = "--verify" ] || [ "$MODE" = "verify" ]; then
   BUNDLE_ID="${MONITORFLUX_BUNDLE_ID:-$DEFAULT_BUNDLE_ID.Verification}"
   APP_BUNDLE="${MONITORFLUX_APP_BUNDLE:-$DIST_DIR/$APP_NAME-Verify.app}"
 fi
+if [ "$MODE" = "--test" ] || [ "$MODE" = "test" ]; then
+  BUNDLE_ID="${MONITORFLUX_BUNDLE_ID:-$DEFAULT_BUNDLE_ID.Testing}"
+  APP_BUNDLE="${MONITORFLUX_APP_BUNDLE:-$DIST_DIR/$APP_NAME-Test.app}"
+fi
 APP_CONTENTS="$APP_BUNDLE/Contents"
 APP_MACOS="$APP_CONTENTS/MacOS"
 APP_RESOURCES="$APP_CONTENTS/Resources"
@@ -153,6 +157,10 @@ case "$MODE" in
     SAFE_MODE=1
     open_app
     ;;
+  --test|test)
+    MONITORFLUX_OPEN_MAIN="${MONITORFLUX_OPEN_MAIN:-1}" \
+      swift "$ROOT_DIR/script/launch_test_app.swift" "$APP_BUNDLE"
+    ;;
   --debug|debug)
     lldb -- "$APP_BINARY"
     ;;
@@ -195,7 +203,8 @@ case "$MODE" in
     /usr/bin/defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
     ;;
   *)
-    echo "usage: $0 [run|--safe|--bundle|--debug|--logs|--telemetry|--verify]" >&2
+    echo "usage: $0 [run|--safe|--test|--bundle|--debug|--logs|--telemetry|--verify]" >&2
+    echo "  --test: isolated, non-activating UI on the non-primary built-in display; prints its PID" >&2
     echo "  --safe: run without any gamma/DDC/backlight writes (no screen flicker, no f.lux conflict)" >&2
     exit 2
     ;;

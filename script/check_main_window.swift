@@ -24,7 +24,9 @@ func displayRects() -> [CGRect] {
     guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
     var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
     guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return [] }
-    return ids.prefix(Int(count)).map { CGDisplayBounds($0) }
+    return ids.prefix(Int(count)).filter {
+        CGDisplayIsBuiltin($0) != 0 && $0 != CGMainDisplayID() && CGDisplayIsInMirrorSet($0) == 0
+    }.map { CGDisplayBounds($0) }
 }
 
 // Fraction of `rect` that lies within the union of the displays (approximated by summing
@@ -62,19 +64,19 @@ for window in windows {
     // A correctly placed window sits almost entirely on a display. A reopened window
     // restored off-screen, or ballooned to a giant height, spills mostly past the
     // display edges — that's the regression we want to fail on.
-    if displays.isEmpty || visibleFraction(of: rect, displays: displays) >= 0.9 {
+    if !displays.isEmpty && visibleFraction(of: rect, displays: displays) >= 0.99 {
         sizableWindows += 1
     } else {
         offscreenWindows += 1
         let frac = Int(visibleFraction(of: rect, displays: displays) * 100)
         let message = "window at \(Int(rect.origin.x)),\(Int(rect.origin.y)) "
-            + "\(Int(rect.width))x\(Int(rect.height)) is only \(frac)% on a display\n"
+            + "\(Int(rect.width))x\(Int(rect.height)) is only \(frac)% on the non-primary built-in display\n"
         FileHandle.standardError.write(Data(message.utf8))
     }
 }
 
 if sizableWindows == 1, offscreenWindows == 0 {
-    print("PASS: exactly one detailed MonitorFlux window is open and on-screen")
+    print("PASS: exactly one detailed MonitorFlux window is on the non-primary built-in display")
     exit(0)
 }
 print("FAIL: expected 1 on-screen detailed window, found \(sizableWindows) on-screen + \(offscreenWindows) off-screen/oversized")

@@ -31,6 +31,8 @@ APP_BUNDLE="$ROOT_DIR/dist/MonitorFlux-Smoke.app"
 TEST_BUNDLE_ID="app.monitorflux.MonitorFlux.Smoke"
 ACTIVE_PID=""
 
+# Refuse once, before building or starting any scenario, if there is no safe fixture display.
+swift "$ROOT_DIR/script/launch_test_app.swift" --check-display
 /usr/bin/defaults delete "$TEST_BUNDLE_ID" >/dev/null 2>&1 || true
 
 cleanup_active_process() {
@@ -62,7 +64,7 @@ run_scenario() {
   echo "scenario: MONITORFLUX_OPEN_MAIN=$mode"
   # -g launches in the background; combined with the app's non-activating test path, the
   # window appears for CGWindowList without stealing focus from the developer's work.
-  ACTIVE_PID="$(launch_fixture env MONITORFLUX_OPEN_MAIN="$mode")"
+  ACTIVE_PID="$(launch_fixture env MONITORFLUX_OPEN_MAIN="$mode")" || return 1
   sleep "$settle"
   set +e
   MONITORFLUX_TEST_PID="$ACTIVE_PID" swift "$ROOT_DIR/script/check_main_window.swift"
@@ -86,7 +88,7 @@ app_type() {
 run_dock_case() {
   local force="$1" want_type="$2" result=0 got_type
   echo "scenario: MONITORFLUX_FORCE_DOCK=$force (expect $want_type)"
-  ACTIVE_PID="$(launch_fixture env MONITORFLUX_OPEN_MAIN=1 MONITORFLUX_FORCE_DOCK="$force")"
+  ACTIVE_PID="$(launch_fixture env MONITORFLUX_OPEN_MAIN=1 MONITORFLUX_FORCE_DOCK="$force")" || return 1
   sleep 2
   got_type="$(app_type "$ACTIVE_PID")"
   if [ "$got_type" != "$want_type" ]; then

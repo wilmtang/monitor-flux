@@ -6,6 +6,22 @@
 import XCTest
 
 final class LaunchEnvironmentTests: XCTestCase {
+    func testUITestModeImpliesSafeModeAndSuppressedPersistence() {
+        let environment = ["MONITORFLUX_TEST": "1", "MONITORFLUX_SAFE_MODE": "0"]
+        XCTAssertTrue(LaunchEnvironment.isUITest(environment))
+        XCTAssertTrue(LaunchEnvironment.usesSafeMode(environment))
+        XCTAssertTrue(LaunchEnvironment.suppressesPersistence(environment))
+    }
+
+    func testOnlyExplicitUITestFlagEnablesTestPresentation() {
+        for value in ["0", "", "true"] {
+            XCTAssertFalse(LaunchEnvironment.isUITest(["MONITORFLUX_TEST": value]))
+            XCTAssertFalse(LaunchEnvironment.usesSafeMode(["MONITORFLUX_TEST": value]))
+        }
+        XCTAssertFalse(LaunchEnvironment.isUITest(["MONITORFLUX_SAFE_MODE": "1"]))
+        XCTAssertTrue(LaunchEnvironment.usesSafeMode(["MONITORFLUX_SAFE_MODE": "1"]))
+    }
+
     func testExplicitContractSuppressesPersistence() {
         XCTAssertTrue(LaunchEnvironment.suppressesPersistence([
             LaunchEnvironment.suppressPersistenceKey: "1"

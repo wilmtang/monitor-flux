@@ -394,6 +394,7 @@ struct GammaConflictBanner: View {
             closeHelp: "Dismiss. Reappears only if another app warms the screen again."
         ) {
             Button("Open Display Settings…") {
+                guard !UITestPresentation.isEnabled else { return }
                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.displays") {
                     NSWorkspace.shared.open(url)
                 }

@@ -29,6 +29,7 @@ leave the work uncommitted.
 
 - Build and run the app bundle: `./script/build_and_run.sh`
 - Verify launch: `./script/build_and_run.sh --verify`
+- Background UI fixture on the non-primary built-in display: `./script/build_and_run.sh --test`
 - Run tests: `swift test`
 - Smoke-test the detailed window opens (not blank / not duplicated): `./script/smoke_test.sh`
 - Run without touching hardware: `./script/build_and_run.sh --safe`
@@ -342,15 +343,21 @@ When a change is UI, hold it to this bar — and screenshot it before calling it
 
 ## Verifying UI changes (hard-won)
 
-- **Open test windows on the built-in screen, not the main external monitor** — keep
-  verification off the display you're working on. (This machine restores the main window onto
-  the external by default; move it there, or capture by window id, which is display-independent.)
+- **Never show verification UI on the main work display or steal focus.** Use
+  `./script/build_and_run.sh --test` or `script/launch_test_app.swift`; both set
+  `MONITORFLUX_TEST=1`, as do the verify/smoke launches. This implies safe mode and suppressed
+  persistence, places settings/onboarding/popup-content/OSD fixtures on the non-primary built-in
+  display **before showing them**, and disables activation. If the built-in is absent, primary,
+  or mirrored, refuse the UI run; never fall back to another screen. Interactive `--safe` is not
+  a UI-test launch. Keep the printed child PID and terminate only that fixture after capture.
+  File dialogs, permission requests, and System Settings links are inert in this mode because
+  macOS controls their placement. Do not work around this by activating another app or requesting
+  permissions mid-run; coordinate those interactive checks separately.
 - **A passing smoke test does NOT mean the UI renders.** `smoke_test.sh` only checks window
   *geometry* (on-screen, sane size) via `CGWindowList` — it has twice passed on a window that
   was blank or wrongly sized. Always screenshot the actual window and read it.
 - **Screenshot pipeline (this machine is multi-display; plain `screencapture` misses/occludes
-  the window):** the main window restores onto the **external** display and the test hooks open
-  it non-activating, so capture by window id, not a full-screen crop:
+  the window):** UI-test windows are non-activating on the built-in; capture by window id:
   ```sh
   swift script/_shot_winid.swift              # list MonitorFlux windows: id x y w h layer title
   swift script/_shot_sck.swift <id> out.png   # ScreenCaptureKit capture by id (occlusion-proof)
@@ -358,10 +365,10 @@ When a change is UI, hold it to this bar — and screenshot it before calling it
   The popup is ≈312 wide; the main window is large/titled. Note: `_shot_sck` renders the OSD's
   `.hudWindow` vibrancy as flat gray (no blur) — judge the OSD with `_shot_crop.swift` over a real
   `screencapture` instead.
-- **Launch hooks (env vars), set under `MONITORFLUX_SAFE_MODE=1`:**
-  - `MONITORFLUX_OPEN_MAIN=1|reopen|activate` (`activate` opens the window key/active — the only
-    way window-scoped shortcuts like ⌘+/⌘−/⌘0 and ⌘⇧D can fire; it steals focus, so verification
-    only), `MONITORFLUX_SELECT=general|color|display|diagnostics`
+- **Launch hooks (env vars), set under `MONITORFLUX_TEST=1`:**
+  - `MONITORFLUX_OPEN_MAIN=1|reopen` opens without activation. The legacy `activate` value is
+    deliberately non-activating in UI-test mode; actual shortcut/⌘-Tab/activation proof needs a
+    separately coordinated interactive run. `MONITORFLUX_SELECT=general|color|display|diagnostics`
     (or `display:<name substring>`, e.g. `display:AirPlay`, to target a specific display pane),
     `MONITORFLUX_ZOOM_STEP=N` (0…8, in-memory only) to render at a non-default zoom,
     `MONITORFLUX_EXPAND_ADVANCED=1` to open the display pane's Advanced disclosure on launch
@@ -370,29 +377,27 @@ When a change is UI, hold it to this bar — and screenshot it before calling it
     on a Pacific-time Mac. `MONITORFLUX_LOCATION_QUERY=<prefix>` opens the Location row mid-search
     showing the suggestion list. Pair with `MONITORFLUX_SELECT=color MONITORFLUX_SCROLL_TO=schedule`
     to frame the rows for a snapshot.
-  - `MONITORFLUX_OPEN_POPUP=1` opens the menu-bar popup ~1s after launch (it has no public "show"
-    API) so it can be captured by id. **Needs an activating launch** — `open -n`, not `-gn`; when
-    backgrounded the popup panel never appears. Pair with `MONITORFLUX_FAKE_DISPLAYS=N` for mock
+  - `MONITORFLUX_OPEN_POPUP=1` opens the real popup **content** in a non-activating test panel on
+    the built-in display ~1s after launch. This verifies layout, not the system menu-bar anchor
+    or activation behavior. Pair with `MONITORFLUX_FAKE_DISPLAYS=N` for mock
     cards (even index = DDC, odd = non-DDC, index 2 = AirPlay/virtual) to exercise multi-display
-    paths on a built-in-only Mac. **Dismiss the popup / `pkill -x MonitorFlux` when done** so it
-    doesn't sit over the user's screen.
+    layouts. Close the fixture using its exact child PID when done.
   - `MONITORFLUX_SHOW_OSD=brightness|color` (+ `MONITORFLUX_OSD_HOLD=1` holds it and forces the
     custom panel, since the native bezel can't be held or captured by id),
     `MONITORFLUX_SHOW_ONBOARDING=1` (+ `MONITORFLUX_ONBOARDING_PAGE=0|1` to open on a specific card).
   - `MONITORFLUX_DOCK_OFF_AFTER=<seconds>` / `MONITORFLUX_DOCK_ON_AFTER=<seconds>` flip Show in
     Dock through the real toggle path after a delay, for recording the `.regular`↔`.accessory`
-    transitions (window blink, ⌘-Tab promotion bounce). Both are in-memory only (persistence is
-    suppressed) so a recording run never flips the user's real Show-in-Dock choice.
+    policy changes. Test mode suppresses the activation bounce; actual ⌘-Tab behavior needs a
+    coordinated interactive run. Both are in-memory only (persistence is suppressed).
   - `MONITORFLUX_DISMISS_HINT_AFTER=<seconds>` dismisses the popup's "no external monitors" hint
     through its real animated ✕ path after a delay, for recording the collapse. In-memory only
     (persistence suppressed) so it never permanently hides the user's hint.
 - To drive a SwiftUI button in a test, use accessibility **`AXPress`** (find it by its `help`
   string — SwiftUI buttons often expose no AX title), not synthetic coordinate clicks (they
-  miss). For shortcut recording, `AXPress` the Record button then `keystroke` the combo.
+  miss). Actual shortcut recording needs a coordinated interactive run, not test-window activation.
 - **Don't spam GUI launches.** Each `open` pops the window onto the user's screen and (for the
-  activating path) steals focus. Batch verification into one launch; the main-window test hooks
-  use a non-activating window for this reason (the popup and `OPEN_MAIN=activate` hooks are the
-  exceptions — they need an activating launch). Reuse a running instance instead of relaunching.
+  interactive path) steals focus. Batch verification into one background UI-test launch and
+  reuse that instance. Never use activating launch hooks to work around a capture failure.
 
 ## Before Handing Off
 

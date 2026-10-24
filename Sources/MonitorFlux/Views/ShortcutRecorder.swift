@@ -179,8 +179,10 @@ struct ShortcutRecorder: View {
     }
 
     private func start() {
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.keyWindow?.makeKey()
+        if !UITestPresentation.isEnabled {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.keyWindow?.makeKey()
+        }
         isRecording = true
         // Claim the media-key tap for the duration, so an *already bound* combo can be
         // reassigned instead of being consumed by its current action.

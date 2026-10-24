@@ -60,9 +60,27 @@ struct MonitorFluxApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var store: AppStore?
     private var sigtermSource: DispatchSourceSignal?
+    private var testScreenObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installSigtermHandler()
+
+        if UITestPresentation.isEnabled {
+            guard UITestPresentation.screen != nil else {
+                AppLog.snapshot.error("UI test launch refused: no non-primary, unmirrored built-in display")
+                NSApp.terminate(nil)
+                return
+            }
+            testScreenObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    guard UITestPresentation.screen == nil else { return }
+                    NSApp.windows.forEach { $0.orderOut(nil) }
+                    NSApp.terminate(nil)
+                }
+            }
+        }
 
         switch ProcessInfo.processInfo.environment["MONITORFLUX_APPEARANCE"] {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
@@ -135,8 +153,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // popup has no public "show" API). The status item exists once the scene's label has
         // appeared, so defer one tick.
         if ProcessInfo.processInfo.environment["MONITORFLUX_OPEN_POPUP"] == "1" {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                openMenuBarPopup()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                if UITestPresentation.isEnabled {
+                    self?.store?.showQuickControlsTestWindow()
+                } else {
+                    openMenuBarPopup()
+                }
             }
         }
 
@@ -191,6 +213,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let testScreenObserver {
+            NotificationCenter.default.removeObserver(testScreenObserver)
+        }
         store?.prepareForTermination()
     }
 

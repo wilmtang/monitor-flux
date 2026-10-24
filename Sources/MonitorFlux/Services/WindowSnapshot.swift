@@ -32,6 +32,12 @@ enum WindowSnapshot {
 
     @MainActor
     private static func capture(to path: String) {
+        // Permission dialogs belong to macOS and cannot be placed on our fixture display.
+        if UITestPresentation.isEnabled, !CGPreflightScreenCaptureAccess() {
+            AppLog.snapshot.error("snapshot refused: UI tests do not request Screen Recording permission")
+            NSApp.terminate(nil)
+            return
+        }
         guard let window = NSApp.windows.compactMap({ $0 as? MainWindow }).first else {
             AppLog.snapshot.error("snapshot: no settings window to capture")
             NSApp.terminate(nil)
