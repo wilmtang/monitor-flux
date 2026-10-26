@@ -22,29 +22,79 @@ final class ColorScheduleTests: XCTestCase {
     }
 
     func testTemperatureQuantizationRoundsToStep() {
-        // Reduces gamma rewrites (and screen flicker) during a fade by snapping to 100 K.
+        // Interactive scrub previews still snap to 100 K; live clock fades do not.
         XCTAssertEqual(ColorSchedule.quantizedTemperature(3247), 3200)
         XCTAssertEqual(ColorSchedule.quantizedTemperature(3250), 3300) // .5 rounds up
         XCTAssertEqual(ColorSchedule.quantizedTemperature(2780), 2800)
         XCTAssertEqual(ColorSchedule.quantizedTemperature(6500), 6500) // already on a boundary
     }
 
-    func testClockTemperatureIsQuantized() {
-        var preferences = AppPreferences.defaults
-        preferences.colorMode = .clock
-        preferences.scheduleSource = .manualTimes
-        // Mid-fade the raw schedule produces odd values; the applied target snaps to 100 K.
-        var components = DateComponents()
-        components.year = 2026
-        components.month = 6
-        components.day = 22
-        components.hour = 20
-        components.minute = 17 // 17 min into the 8 PM sunset fade
-        let date = Calendar.current.date(from: components)!
+    func testClockFadeAdvancesWithinAMinuteWithoutHundredKelvinJumps() {
+        let preferences = gradualPreferences()
+        XCTAssertEqual(liveTemperature(preferences, at: 1 * 3600), 4500)
+        XCTAssertEqual(liveTemperature(preferences, at: 1 * 3600 + 30), 4484)
+        XCTAssertEqual(liveTemperature(preferences, at: 1 * 3600 + 32), 4483)
+        XCTAssertEqual(liveTemperature(preferences, at: 1 * 3600 + 61), 4468)
+        XCTAssertEqual(liveTemperature(preferences, at: 1 * 3600 + 45 * 60), 3100)
+    }
 
-        let temperature = ColorSchedule.targetTemperature(preferences: preferences, date: date)
-        XCTAssertNotNil(temperature)
-        XCTAssertEqual(temperature! % 100, 0)
+    func testWholeBedtimeFadeHasSmallMonotonicStepsIncludingAcrossMidnight() throws {
+        for startMinute in [60, 23 * 60 + 45] {
+            var preferences = gradualPreferences()
+            preferences.warmStartMinutes = startMinute
+            var previous = 4500
+            for second in stride(from: 0, through: 45 * 60, by: 2) {
+                let temperature = try XCTUnwrap(liveTemperature(preferences, at: Double(startMinute * 60 + second)))
+                XCTAssertLessThanOrEqual(temperature, previous)
+                XCTAssertLessThanOrEqual(previous - temperature, 2, "two-second fade steps must not jump 100 K")
+                previous = temperature
+            }
+            XCTAssertEqual(previous, 3100)
+        }
+    }
+
+    func testWarmthUpdatesOnlyPollDuringAChangingFade() throws {
+        let preferences = gradualPreferences()
+        XCTAssertEqual(try XCTUnwrap(nextWarmthUpdate(preferences, at: 3600 + 30)), 2)
+        // Reach the end exactly, then sleep until wake instead of polling the plateau.
+        XCTAssertEqual(try XCTUnwrap(nextWarmthUpdate(preferences, at: 3600 + 45 * 60 - 0.5)), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(nextWarmthUpdate(preferences, at: 3600 + 45 * 60)), 8.75 * 3600)
+        // Wake up at the phase start even when it is less than one polling interval away.
+        XCTAssertEqual(try XCTUnwrap(nextWarmthUpdate(preferences, at: 3600 - 0.5)), 0.5, accuracy: 0.0001)
+    }
+
+    func testNoWarmthPollingInOffFixedOrConstantSchedules() {
+        var preferences = gradualPreferences()
+        for mode in [ColorMode.off, .manual] {
+            preferences.colorMode = mode
+            XCTAssertNil(nextWarmthUpdate(preferences, at: 3600 + 30))
+        }
+        preferences.colorMode = .clock
+        preferences.dayTemperature = 4100
+        preferences.sunsetTemperature = 4100
+        preferences.nightTemperature = 4100
+        XCTAssertNil(nextWarmthUpdate(preferences, at: 3600 + 30))
+        XCTAssertEqual(liveTemperature(preferences, at: 3600 + 30), 4100)
+    }
+
+    func testZeroFadeStillChangesImmediatelyAndSleepsUntilNextEvent() throws {
+        var preferences = gradualPreferences()
+        preferences.transitionMinutes = 0
+        XCTAssertEqual(liveTemperature(preferences, at: 3599), 4500)
+        XCTAssertEqual(liveTemperature(preferences, at: 3600), 3100)
+        XCTAssertEqual(try XCTUnwrap(nextWarmthUpdate(preferences, at: 3600)), 9.5 * 3600)
+    }
+
+    func testLongLiveFadeFinishesBeforeTheNextEventWithoutBoundaryJump() throws {
+        var preferences = gradualPreferences()
+        preferences.sunsetStartMinutes = 0
+        preferences.transitionMinutes = 240 // sunset fade capped to the one-hour gap
+        let before = try XCTUnwrap(liveTemperature(preferences, at: 3599))
+        let boundary = try XCTUnwrap(liveTemperature(preferences, at: 3600))
+        XCTAssertEqual(before, 4500)
+        XCTAssertEqual(boundary, 4500)
+        XCTAssertLessThanOrEqual(abs(try XCTUnwrap(liveTemperature(preferences, at: 3602)) - boundary), 1)
+        XCTAssertEqual(try XCTUnwrap(nextWarmthUpdate(preferences, at: 3599.5)), 0.5, accuracy: 0.0001)
     }
 
     func testScheduledHardwareLevelHoldsDayThenNight() {
@@ -471,5 +521,37 @@ final class ColorScheduleTests: XCTestCase {
         preferences.warmStartMinutes = 22 * 60
         preferences.transitionMinutes = 60
         return preferences
+    }
+
+    private func gradualPreferences() -> AppPreferences {
+        var preferences = threePhasePreferences()
+        preferences.scheduleSource = .manualTimes
+        preferences.dayTemperature = 4200
+        preferences.sunsetTemperature = 4500
+        preferences.nightTemperature = 3100
+        preferences.coolStartMinutes = 10 * 60 + 30
+        preferences.sunsetStartMinutes = 20 * 60
+        preferences.warmStartMinutes = 60
+        preferences.transitionMinutes = 45
+        return preferences
+    }
+
+    private var fadeCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar
+    }
+
+    private func fadeDate(_ seconds: TimeInterval) -> Date {
+        fadeCalendar.date(from: DateComponents(year: 2026, month: 6, day: 22))!
+            .addingTimeInterval(seconds)
+    }
+
+    private func liveTemperature(_ preferences: AppPreferences, at seconds: TimeInterval) -> Int? {
+        ColorSchedule.targetTemperature(preferences: preferences, date: fadeDate(seconds), calendar: fadeCalendar)
+    }
+
+    private func nextWarmthUpdate(_ preferences: AppPreferences, at seconds: TimeInterval) -> TimeInterval? {
+        ColorSchedule.nextTemperatureUpdate(preferences: preferences, date: fadeDate(seconds), calendar: fadeCalendar)
     }
 }

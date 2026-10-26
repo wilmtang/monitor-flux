@@ -3,12 +3,70 @@
 // Affero General Public License v3.0 or later. See LICENSE. No warranty.
 
 import AppKit
+import Combine
 import CoreGraphics
 import XCTest
 @testable import MonitorFlux
 
 @MainActor
 final class AppStoreHardwareTests: XCTestCase {
+    func testLiveWarmthTimerAdvancesWithoutSavingPreferencesAndStopsForPreview() {
+        withSafeAppStore { store in
+            configureCurrentWarmthFade(store)
+            let preferences = store.preferences
+            let initial = store.currentTemperature
+            let advanced = expectation(description: "warmth advances before the next minute tick")
+            var didAdvance = false
+            let changes = store.$currentTemperature.dropFirst().sink { temperature in
+                if temperature != initial, !didAdvance {
+                    didAdvance = true
+                    advanced.fulfill()
+                }
+            }
+            wait(for: [advanced], timeout: 3.5)
+            changes.cancel()
+            XCTAssertEqual(store.preferences, preferences, "automatic fades must never persist intermediate warmth")
+
+            store.previewScheduleColor(atMinute: 12 * 60)
+            let previewChanged = expectation(description: "held preview receives no live timer updates")
+            previewChanged.isInverted = true
+            let previewChanges = store.$currentTemperature.dropFirst().sink { _ in previewChanged.fulfill() }
+            wait(for: [previewChanged], timeout: 2.5)
+            previewChanges.cancel()
+            XCTAssertEqual(store.schedulePreviewMinute, 12 * 60)
+            store.clearSchedulePreview()
+            store.prepareForTermination()
+        }
+    }
+
+    func testTerminationCancelsPendingWarmthTimer() {
+        withSafeAppStore { store in
+            configureCurrentWarmthFade(store)
+            let changed = expectation(description: "no warmth callbacks after termination")
+            changed.isInverted = true
+            let changes = store.$currentTemperature.dropFirst().sink { _ in changed.fulfill() }
+            store.prepareForTermination()
+            wait(for: [changed], timeout: 2.5)
+            changes.cancel()
+        }
+    }
+
+    private func configureCurrentWarmthFade(_ store: AppStore) {
+        let now = Date()
+        let calendar = Calendar.current
+        let minute = calendar.component(.hour, from: now) * 60 + calendar.component(.minute, from: now)
+        store.updateGlobalPreferences { p in
+            p.colorMode = .clock
+            p.scheduleSource = .manualTimes
+            p.coolStartMinutes = (minute + 1440 - 600) % 1440
+            p.sunsetStartMinutes = (minute + 1440 - 1) % 1440
+            p.warmStartMinutes = (minute + 600) % 1440
+            p.dayTemperature = 6500
+            p.sunsetTemperature = 3100
+            p.transitionMinutes = 45
+        }
+    }
+
     func testPreviewRestoresManualBrightnessAndContrastWithoutChangingScheduleTargets() {
         withSafeAppStore { store in
             let display = store.displays.first { $0.key == "mock-display-0" }!

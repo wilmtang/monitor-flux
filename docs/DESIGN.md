@@ -83,6 +83,17 @@ The schedule is three phases — **Daytime / Sunset / Bedtime** — each with a 
 a **Fade** that eases between them (the value at a minute is the most-recently-begun phase's
 value, fading from the previous over the Fade window, capped to the gap between events).
 
+Automatic warmth evaluates the same fade with fractional minutes and single-Kelvin precision.
+A separate one-shot timer advances it every two seconds during a changing fade, then sleeps
+until the next phase with a different warmth. The old live 100 K rounding held a color for
+minutes before jumping; the chart was smoother than the actual output. Interactive scrub
+previews retain their 100 K steps. All live updates use the existing gamma planner/compositor
+and writer, which skips unchanged adjustments and retains the original calibration throughout
+the fade. The minute maintenance timer still owns DDC scheduling and gamma-conflict detection;
+the faster warmth path does neither. Preview, sleep/topology settlement, leaving Automatic,
+explicit restoration and quit cancel pending warmth updates, including callbacks already queued.
+Unit tests use fake gamma I/O; hardware smoothness and write-induced flicker need a display trial.
+
 The phase **times** come from one of two sources:
 
 - **Set times** — the three stored anchors (wake, sunset, bedtime), edited directly.

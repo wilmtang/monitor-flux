@@ -12,12 +12,14 @@ enum GammaPlan {
     /// through `ShadeController` instead.
     static func adjustments(
         displays: [DisplayInfo],
-        preferences: AppPreferences
+        preferences: AppPreferences,
+        date: Date = Date(),
+        calendar: Calendar = .current
     ) -> [CGDirectDisplayID: GammaAdjustment] {
         // Warmth (temperature) rides the mode — `.off` resolves to nil here; software *dimming*
         // does not — it's plain dimming, not a color change, so the unified Brightness control
         // keeps working with warmth Off.
-        let targetTemperature = ColorSchedule.targetTemperature(preferences: preferences)
+        let targetTemperature = ColorSchedule.targetTemperature(preferences: preferences, date: date, calendar: calendar)
         var result: [CGDirectDisplayID: GammaAdjustment] = [:]
         for display in displays {
             // AirPlay / virtual displays ignore gamma writes — leave them to the shade overlay.

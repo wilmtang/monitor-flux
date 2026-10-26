@@ -16,6 +16,45 @@ final class GammaTemperatureServiceTests: XCTestCase {
         isBuiltIn: false
     )
 
+    func testLiveFadeWritesSmallChangesFromOneBaselineAndSkipsRepeatedTargets() throws {
+        let fake = FakeGammaIO()
+        let baseline = nonlinearTables()
+        fake.tablesByID[display.id] = baseline
+        let service = GammaTemperatureService(io: fake.io)
+        var preferences = warmedPreferences()
+        preferences.colorMode = .clock
+        preferences.scheduleSource = .manualTimes
+        preferences.sunsetTemperature = 4500
+        preferences.nightTemperature = 3100
+        preferences.warmStartMinutes = 60
+        preferences.transitionMinutes = 45
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let start = calendar.date(from: DateComponents(year: 2026, month: 6, day: 22, hour: 1))!
+
+        for seconds in [0.0, 0.1, 2, 2.1, 4, 4.1] {
+            _ = service.apply(displays: [display], preferences: preferences,
+                              date: start.addingTimeInterval(seconds), calendar: calendar)
+        }
+        XCTAssertEqual(fake.writeAttempts.count, 3, "only changed single-Kelvin targets should write")
+        XCTAssertEqual(fake.resetCount, 1, "a fade must never reset ColorSync between small updates")
+        XCTAssertEqual(fake.readCount, 1, "each update must use the original calibration")
+        let first = try XCTUnwrap(fake.writeAttempts.first?.tables.blue.last)
+        let last = try XCTUnwrap(fake.writeAttempts.last?.tables.blue.last)
+        XCTAssertGreaterThan(first, last)
+        XCTAssertLessThan(first - last, 0.001, "the resulting LUT change should be small")
+
+        // Once the fade has settled, polling the minute maintenance path writes nothing.
+        _ = service.apply(displays: [display], preferences: preferences,
+                          date: start.addingTimeInterval(45 * 60), calendar: calendar)
+        let settledWrites = fake.writeAttempts.count
+        _ = service.apply(displays: [display], preferences: preferences,
+                          date: start.addingTimeInterval(46 * 60), calendar: calendar)
+        XCTAssertEqual(fake.writeAttempts.count, settledWrites)
+        service.restoreIfWritten()
+        XCTAssertEqual(fake.tablesByID[display.id], baseline)
+    }
+
     func testReadFailureNeverWritesSyntheticBaselineOrResetsAgainOnQuit() {
         let fake = FakeGammaIO()
         fake.readResults = [.failure(FakeError.read)]

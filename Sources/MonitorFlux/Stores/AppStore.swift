@@ -159,6 +159,10 @@ final class AppStore: ObservableObject {
     /// Builds and re-anchors the settings and onboarding windows (see `WindowCoordinator`).
     private let windows = WindowCoordinator()
     private var timer: Timer?
+    /// One-shot warmth timer: two-second updates during a fade, next phase on plateaus.
+    /// Separate from the minute timer so DDC and conflict detection keep their cadence.
+    private var scheduledColorTimer: Timer?
+    private var scheduledColorGeneration = 0
     /// Throttles live DDC slider drags per control (leading edge + trailing settle), so the
     /// monitor tracks a drag without flooding the I2C bus. See `DDCWriteScheduler`.
     private let ddcWriteScheduler: DDCWriteScheduler
@@ -741,6 +745,7 @@ final class AppStore: ObservableObject {
 
     private func beginTopologySettlement() {
         gammaRecovery.cancel()
+        cancelScheduledColorUpdate()
         // Every callback invalidates any older idle completion, including while the barrier
         // is already held. That completion must not bypass the newest callback's quiet period.
         topologyRefreshRevision += 1
@@ -2182,6 +2187,7 @@ final class AppStore: ObservableObject {
         flushPendingPreferencesSave()
         gammaRecovery.cancel()
         timer?.invalidate()
+        cancelScheduledColorUpdate()
         followTimer?.invalidate()
         displayRefreshGeneration += 1
         topologyRefreshRevision += 1
@@ -2198,6 +2204,7 @@ final class AppStore: ObservableObject {
 
     func restoreColorTables() {
         gammaRecovery.cancel()
+        cancelScheduledColorUpdate()
         guard !topologyIsSettling else {
             pendingGammaRestore = true
             return
@@ -2228,7 +2235,8 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func reconcileColor() {
+    private func reconcileColor(date: Date = Date()) {
+        defer { scheduleNextColorUpdate(from: date) }
         // A held schedule preview wins: keep showing the scrubbed time. The 60s timer also lands
         // here, so without this it would snap the screen back to the live color mid-preview.
         if let minute = schedulePreviewMinute {
@@ -2236,7 +2244,7 @@ final class AppStore: ObservableObject {
             return
         }
         // `.off` already resolves to nil here, so the mode is the only gate.
-        let target = ColorSchedule.targetTemperature(preferences: preferences)
+        let target = ColorSchedule.targetTemperature(preferences: preferences, date: date)
         // Publish only real changes — each @Published set is a full objectWillChange.
         if currentTemperature != target {
             currentTemperature = target
@@ -2246,7 +2254,9 @@ final class AppStore: ObservableObject {
             return
         }
         guard !safeMode else {
-            colorMessage = "Safe mode — warmth not applied"
+            if colorMessage != "Safe mode — warmth not applied" {
+                colorMessage = "Safe mode — warmth not applied"
+            }
             return
         }
         // Ending all gamma output (Warmth off and no software dimming) clears the conflict banner
@@ -2262,7 +2272,8 @@ final class AppStore: ObservableObject {
         }
         let message = gammaService.apply(
             displays: displays,
-            preferences: preferences
+            preferences: preferences,
+            date: date
         )
         if colorMessage != message {
             colorMessage = message
@@ -2322,6 +2333,7 @@ final class AppStore: ObservableObject {
     ///   hardware charts pass false: scrubbing the brightness/contrast timeline previews the screen
     ///   but must not flip Warmth from Off/Fixed into Automatic as a side effect.
     func previewScheduleColor(atMinute minute: Int, adoptClockMode: Bool = true) {
+        cancelScheduledColorUpdate()
         let clamped = minute.clamped(to: ControlRanges.minuteOfDay)
         schedulePreviewMinute = clamped
         // Scrubbing the warmth line commits to the schedule: adopt clock mode (from Off or Fixed),
@@ -2560,6 +2572,35 @@ final class AppStore: ObservableObject {
         timer.tolerance = 10
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+    }
+
+    private func cancelScheduledColorUpdate() {
+        scheduledColorGeneration += 1
+        scheduledColorTimer?.invalidate()
+        scheduledColorTimer = nil
+    }
+
+    private func scheduleNextColorUpdate(from date: Date) {
+        cancelScheduledColorUpdate()
+        guard !topologyIsSettling, schedulePreviewMinute == nil,
+              let delay = ColorSchedule.nextTemperatureUpdate(preferences: preferences, date: date)
+        else { return }
+        let generation = scheduledColorGeneration
+        let timer = Timer(fire: date.addingTimeInterval(delay), interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                // An invalidated timer may already have queued this task. Preview, mode,
+                // topology and termination changes must revoke it before it can re-arm.
+                guard let self, self.scheduledColorGeneration == generation else { return }
+                let previous = self.currentTemperature
+                self.reconcileColor()
+                if let temperature = self.currentTemperature, temperature != previous {
+                    AppLog.gamma.debug("Scheduled warmth advanced to \(temperature, privacy: .public) K")
+                }
+            }
+        }
+        timer.tolerance = min(0.2, delay / 10)
+        RunLoop.main.add(timer, forMode: .common)
+        scheduledColorTimer = timer
     }
 
     /// Drive each display's scheduled brightness/contrast toward its day/night target.

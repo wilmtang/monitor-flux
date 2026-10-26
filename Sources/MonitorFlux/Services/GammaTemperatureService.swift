@@ -96,11 +96,18 @@ final class GammaTemperatureService {
         )
     }
 
-    func apply(displays: [DisplayInfo], preferences: AppPreferences) -> String {
+    func apply(
+        displays: [DisplayInfo],
+        preferences: AppPreferences,
+        date: Date = Date(),
+        calendar: Calendar = .current
+    ) -> String {
         // The plan is the single truth for what (if anything) gets written: software dimming
         // applies even when warmth's mode is Off, so don't short-circuit on the mode —
         // an all-neutral plan restores instead.
-        let adjustmentsByDisplay = GammaPlan.adjustments(displays: displays, preferences: preferences)
+        let adjustmentsByDisplay = GammaPlan.adjustments(
+            displays: displays, preferences: preferences, date: date, calendar: calendar
+        )
         ensureOwnershipIsCurrent(for: displays)
         if adjustmentsByDisplay.isEmpty {
             let restoreFailures = restoreIfNeeded()

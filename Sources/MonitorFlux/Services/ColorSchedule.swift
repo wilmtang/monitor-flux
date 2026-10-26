@@ -71,22 +71,55 @@ enum ColorSchedule {
             return preferences.manualTemperature.clamped(to: ControlRanges.kelvin)
         case .clock:
             let schedule = resolved(preferences: preferences, date: date, calendar: calendar)
-            let minute = calendar.component(.hour, from: date) * 60
-                + calendar.component(.minute, from: date)
-            // Quantize the continuously-fading clock temperature so the gamma tables are
-            // only rewritten when the color crosses a step boundary (~7 times across a
-            // 45-min fade instead of every minute). Each gamma write flashes the screen, so
-            // fewer writes = far less flicker. The curve preview uses the raw value, so it
-            // stays smooth.
-            return quantizedTemperature(
-                scheduledValue(schedule: schedule, minuteOfDay: minute) { phase in
-                    preferences.temperature(for: phase).clamped(to: ControlRanges.kelvin)
-                }
-            )
+            // Live fades retain seconds and single-Kelvin precision. Rounding to 100 K made
+            // a gradual fade hold for minutes, then visibly jump. The writer still skips
+            // identical adjustments; the store advances this path only every two seconds.
+            return scheduledValue(schedule: schedule, minuteOfDay: minuteOfDay(date, calendar: calendar)) { phase in
+                preferences.temperature(for: phase).clamped(to: ControlRanges.kelvin)
+            }
         }
     }
 
-    /// Round a temperature to the nearest `step` Kelvin (default 100). Pure + unit-tested.
+    /// Delay until the next live warmth update. Poll only during a changing fade; on a
+    /// plateau, sleep until the next event whose warmth differs. The minute maintenance
+    /// timer also re-resolves solar/clock changes, so this never owns the day's anchors.
+    static func nextTemperatureUpdate(
+        preferences: AppPreferences,
+        date: Date = Date(),
+        calendar: Calendar = .current
+    ) -> TimeInterval? {
+        guard preferences.colorMode == .clock else { return nil }
+        let schedule = resolved(preferences: preferences, date: date, calendar: calendar)
+        let events = schedule.events.sorted { $0.minute < $1.minute }
+        guard events.count > 1 else { return nil }
+        let minute = minuteOfDay(date, calendar: calendar)
+        let transition = schedule.transitionMinutes.clamped(to: ControlRanges.transitionMinutes)
+        var next: TimeInterval?
+
+        for (index, event) in events.enumerated() {
+            let previous = events[(index + events.count - 1) % events.count]
+            guard preferences.temperature(for: event.phase).clamped(to: ControlRanges.kelvin)
+                != preferences.temperature(for: previous.phase).clamped(to: ControlRanges.kelvin)
+            else { continue }
+            let since = circularMinutes(from: Double(event.minute), to: minute)
+            let following = events[(index + 1) % events.count]
+            let fade = Double(min(transition, circularMinutes(from: event.minute, to: following.minute)))
+            if since < fade {
+                return min(2, (fade - since) * 60)
+            }
+            let untilEvent = (1440 - since) * 60
+            next = min(next ?? untilEvent, untilEvent)
+        }
+        return next
+    }
+
+    private static func minuteOfDay(_ date: Date, calendar: Calendar) -> Double {
+        let components = calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+        return Double(components.hour ?? 0) * 60 + Double(components.minute ?? 0)
+            + (Double(components.second ?? 0) + Double(components.nanosecond ?? 0) / 1_000_000_000) / 60
+    }
+
+    /// Round an interactive scrub preview to `step` Kelvin (default 100).
     static func quantizedTemperature(_ temperature: Int, step: Int = 100) -> Int {
         guard step > 1 else {
             return temperature
@@ -366,15 +399,24 @@ enum ColorSchedule {
         minuteOfDay: Int,
         value: (ColorPhase) -> Int
     ) -> Int {
-        let minute = normalizedMinute(minuteOfDay)
-        let transition = schedule.transitionMinutes.clamped(to: ControlRanges.transitionMinutes)
+        scheduledValue(schedule: schedule, minuteOfDay: Double(minuteOfDay), value: value)
+    }
+
+    /// Fractional-minute evaluation for live warmth. Hardware and chart callers retain their
+    /// integer-minute API and share the same interpolation and phase-boundary cap.
+    static func scheduledValue(
+        schedule: ResolvedSchedule,
+        minuteOfDay: Double,
+        value: (ColorPhase) -> Int
+    ) -> Int {
+        let transition = Double(schedule.transitionMinutes.clamped(to: ControlRanges.transitionMinutes))
 
         // One anchor per event: how long ago it began, and the value it holds. Events sit on
         // distinct minutes (ties collapse on construction), so the order is deterministic.
         let anchors = schedule.events
             .map { event in
                 (
-                    since: circularMinutes(from: event.minute, to: minute),
+                    since: circularMinutes(from: Double(event.minute), to: minuteOfDay),
                     value: value(event.phase)
                 )
             }
@@ -470,6 +512,11 @@ enum ColorSchedule {
 
     private static func circularMinutes(from start: Int, to end: Int) -> Int {
         (normalizedMinute(end) - normalizedMinute(start) + 1440) % 1440
+    }
+
+    private static func circularMinutes(from start: Double, to end: Double) -> Double {
+        let difference = (end - start).truncatingRemainder(dividingBy: 1440)
+        return difference < 0 ? difference + 1440 : difference
     }
 
     private static func interpolate(from start: Int, to end: Int, progress: Double) -> Int {
