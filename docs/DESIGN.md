@@ -224,7 +224,9 @@ coordinates when no name is known — `AppPreferences.locationDisplayLabel`) wit
 editing turns it into a single search field with up to 5 inline suggestion rows (no floating
 popover — the settings window has enough hosting gotchas). One field parses three shapes:
 **city-name prefix**, **5-digit US ZIP**, and **raw `lat, lon`** — the coordinate form is the
-escape hatch that let the two raw fields go away. Return accepts the top hit, Esc cancels.
+escape hatch that let the two raw fields go away. Up/Down move a highlight through the rows (a new
+result list highlights its top row, `SuggestionHighlight`), Return accepts the highlighted one, Esc
+cancels.
 Search state is view-local `@State`; only the final pick writes preferences (`AppStore.applyPlace`,
 one `updateGlobalPreferences` setting `latitude`/`longitude`/`locationName` together).
 
