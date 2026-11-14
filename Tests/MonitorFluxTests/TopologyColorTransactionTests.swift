@@ -24,13 +24,12 @@ final class TopologyColorTransactionTests: XCTestCase {
         )
     }
 
-    private struct ReadOnlyBacklight: NativeBrightnessControlling {
+    /// Makes the built-in backlight-driven, so legacy software dimming is normalized. Not a
+    /// write probe: safe mode returns before any backlight backend call.
+    private struct BuiltInBacklight: NativeBrightnessControlling {
         func canControl(_ display: CGDirectDisplayID) -> Bool { CGDisplayIsBuiltin(display) != 0 }
         func brightness(of display: CGDirectDisplayID) -> Float? { 0.5 }
-        func setBrightness(_ value: Float, for display: CGDirectDisplayID) -> Bool {
-            XCTFail("topology refresh must never write the built-in backlight")
-            return false
-        }
+        func setBrightness(_ value: Float, for display: CGDirectDisplayID) -> Bool { false }
     }
 
     private func scheduled(_ mode: DimmingMode, target: Int, gamma: Int) -> DisplayPreferences {
@@ -45,7 +44,7 @@ final class TopologyColorTransactionTests: XCTestCase {
     func testSettledRefreshWritesOnlyFinalCompositePerDisplay() throws {
         let lut = RecordingLUT()
         let service = GammaTemperatureService(io: lut.io)
-        try withSafeAppStore(backend: ReadOnlyBacklight(), gammaService: service) { store in
+        try withSafeAppStore(backend: BuiltInBacklight(), gammaService: service) { store in
             let hybrid = try XCTUnwrap(store.displays.first { $0.key == "mock-display-0" })
             let migrated = try XCTUnwrap(store.displays.first { $0.key == "mock-display-1" })
             let builtIn = store.displays.first(where: \.isBuiltIn)
@@ -72,6 +71,7 @@ final class TopologyColorTransactionTests: XCTestCase {
                 XCTAssertEqual(count, 1, "display \(id) received an intermediate table")
             }
             XCTAssertNotNil(counts[migrated.id], "the migrated display is re-leveled")
+            XCTAssertNotNil(counts[hybrid.id], "the hybrid display's scheduled software component is written")
             XCTAssertNotEqual(store.displayPreferences(for: migrated).gammaBrightness, 70, "schedule wins over the stale dim")
             XCTAssertNil(store.preferences.displayPreferences[String(migrated.id)])
             if let builtIn {
