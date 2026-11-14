@@ -86,7 +86,9 @@ pkill -x MonitorFlux || true
   forms cap and center their own content width, so wider windows stay well-formed. A detail-pane
   row that cannot shrink (fixed-size children, a fixed `.frame(width:)`) makes the split view
   wider than the window at large zoom and clips the sidebar and cards on both sides — give such
-  rows a `ViewThatFits` fallback and check zoom steps 5 and 8 (`MONITORFLUX_ZOOM_STEP`). The
+  rows a `ViewThatFits` fallback and check zoom steps 5 and 8 (`MONITORFLUX_ZOOM_STEP`). The sidebar
+  width scales with the zoom only up to a cap (`settingsSidebarWidth`, 340 pt ideal) so the
+  detail pane keeps most of the default window at 200%. The
   sidebar is collapsible by dragging the divider, so `ContentView` binds `columnVisibility` and
   adds a toolbar sidebar toggle (⌃⌘S) — otherwise a collapsed sidebar can't be brought back.
 - **Window zoom** (`⌘+`/`⌘-`/`⌘0`, persisted as `AppPreferences.fontSizeStep`): semantic

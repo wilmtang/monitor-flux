@@ -54,8 +54,8 @@ struct ContentView: View {
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(
-                min: (210 * store.preferences.settingsColumnScale).rounded(),
-                ideal: (240 * store.preferences.settingsColumnScale).rounded()
+                min: store.preferences.settingsSidebarWidth.min,
+                ideal: store.preferences.settingsSidebarWidth.ideal
             )
         } detail: {
             detailView
@@ -260,4 +260,19 @@ extension AppPreferences {
     var settingsColumnScale: CGFloat {
         settingsFontSize / 13
     }
+
+    /// The sidebar's minimum and ideal widths. They grow with the zoom up to a cap: scaled
+    /// without limit the sidebar reached 480 pt at 200% and took 60% of the default 800 pt
+    /// window, leaving every detail pane a cramped strip. At the cap the built-in rows still fit
+    /// at the largest zoom; a longer display name truncates, and the divider can be dragged wider.
+    var settingsSidebarWidth: (min: CGFloat, ideal: CGFloat) {
+        let scale = settingsColumnScale
+        return (
+            min: min((210 * scale).rounded(), Self.settingsSidebarMaxMinWidth),
+            ideal: min((240 * scale).rounded(), Self.settingsSidebarMaxIdealWidth)
+        )
+    }
+
+    static let settingsSidebarMaxMinWidth: CGFloat = 300
+    static let settingsSidebarMaxIdealWidth: CGFloat = 340
 }

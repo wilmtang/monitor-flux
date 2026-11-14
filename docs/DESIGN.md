@@ -390,7 +390,10 @@ upgraded laptop can't come up dimmed with no slider recourse.
 The settings window scales by **font**, not by a geometric transform. `fontSizeStep` (0…8) maps
 to `settingsZoomScale`; a root `.font`, a `zoomFont` sweep over fixed text styles
 (`Support/ZoomFont.swift`), stepped `.controlSize`, scaled split-view column widths, and
-explicit sidebar row/header fonts (the sidebar ignores the environment font) do the work.
+explicit sidebar row/header fonts (the sidebar ignores the environment font) do the work. The sidebar
+width scales only up to a cap (`settingsSidebarWidth`): unbounded it took 60% of the default window
+at 200%. Detail rows that cannot shrink get a `ViewThatFits` fallback, since a too-wide row makes
+the split view overflow the window and clip on both sides.
 
 **Why not a real zoom:** macOS has no view-level transform, and every geometric mechanism
 (NSView bounds scaling, `NSScrollView.magnification`, CALayer transforms, SwiftUI `.scaleEffect`)
