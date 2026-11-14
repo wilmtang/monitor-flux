@@ -45,7 +45,7 @@ final class AppStore: ObservableObject {
                 schedulePreviewMinute = nil
             }
             let endedHardwarePreview = endPreview ? hardwarePreviewJournal.end() : [:]
-            if oldValue.colorSignature != preferences.colorSignature {
+            if oldValue.colorSignature != preferences.colorSignature, !colorOutputDeferred {
                 reconcileColor()
                 // The per-display software-brightness value (gammaBrightness) is part of the
                 // color signature, so an AirPlay slider drag lands here — push it to the shade.
@@ -198,6 +198,9 @@ final class AppStore: ObservableObject {
     /// True from `scheduleDisplayRefresh` until its debounced pass runs (or termination cancels
     /// it). While set, an explicit `refreshDisplays()` joins the pending pass and its deadline.
     private var scheduledRefreshPending = false
+    /// While set, preference changes skip their immediate gamma/shade reconcile; the owner of
+    /// the deferral commits one final reconcile afterwards (see `finishTopologyRefresh`).
+    private var colorOutputDeferred = false
     /// Set by `prepareForTermination`; no later refresh request may reopen the barrier.
     private var preparedForTermination = false
     /// Per-display brightness offsets for "Follow built-in brightness" (follower's unified
@@ -816,16 +819,19 @@ final class AppStore: ObservableObject {
         // The non-drag entry point for conflict detection (reconcileColor no longer does it). Runs
         // before the re-apply below so it reads the on-screen LUT, not the one we're about to write.
         refreshGammaConflictState()
-        let seeded = seedMissingDisplayPreferences()
-        // Fold any legacy built-in dimming state into the built-in's hardware default before
-        // re-applying color, so an upgraded built-in never comes up dimmed in software.
-        let reconciledBuiltInDim = reconcileBuiltInDimming()
-        // Scheduled brightness can change gammaBrightness. Apply it first so the resulting
-        // preference reconcile writes the final composite table instead of an intermediate one.
-        applyScheduledHardware()
-        if !seeded, !reconciledBuiltInDim {
-            reconcileColor()
+        // Prepare one final post-topology preference state before committing gamma/shade output.
+        // Seeding (including legacy-key migration), built-in normalization, and every scheduled
+        // software-brightness target each mutate `preferences`; reconciling after each would write
+        // intermediate composite tables (e.g. a migrated stale dim, then its scheduled target).
+        withColorOutputDeferred {
+            seedMissingDisplayPreferences()
+            // Fold any legacy built-in dimming state into the built-in's hardware default, so an
+            // upgraded built-in never comes up dimmed in software.
+            reconcileBuiltInDimming()
+            // DDC components are still sent here, behind the settled routing fence.
+            applyScheduledHardware()
         }
+        reconcileColor()
         restoreHardwareSettings()
         // Match shade overlays to the current AirPlay/virtual displays (and drop any for
         // displays that just disconnected).
@@ -838,6 +844,13 @@ final class AppStore: ObservableObject {
             setNativeBrightness(value, for: display)
         }
         startGammaRecovery()
+    }
+
+    private func withColorOutputDeferred(_ body: () -> Void) {
+        let wasDeferred = colorOutputDeferred
+        colorOutputDeferred = true
+        defer { colorOutputDeferred = wasDeferred }
+        body()
     }
 
     private func startGammaRecovery() {
@@ -2877,7 +2890,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func seedMissingDisplayPreferences() -> Bool {
+    private func seedMissingDisplayPreferences() {
         var next = preferences
         var changed = false
         var externalIndex = 1
@@ -2913,7 +2926,6 @@ final class AppStore: ObservableObject {
         if changed {
             preferences = next.normalized()
         }
-        return changed
     }
 
     /// Fold legacy built-in dimming state into the built-in's real default: the backlight.
@@ -2921,13 +2933,11 @@ final class AppStore: ObservableObject {
     /// The normalization rules live in the pure `BuiltInDimming.normalized` (see there for the
     /// history); this applies them to every built-in whose slider currently drives the real
     /// backlight (`.hardwareOnly`). Built-ins with no backlight API (still `.softwareOnly`) or
-    /// an explicit software choice are left untouched. Returns true when a dim was cleared —
-    /// a color-affecting change the `preferences` didSet already re-applied — so the caller
-    /// can skip a redundant `reconcileColor()`.
-    private func reconcileBuiltInDimming() -> Bool {
+    /// an explicit software choice are left untouched. Runs inside the topology deferral, so the
+    /// caller's single final reconcile applies the result.
+    private func reconcileBuiltInDimming() {
         var next = preferences
         var changed = false
-        var clearedGamma = false
 
         for display in displays where display.isBuiltIn {
             guard let displayPreferences = next.displayPreferences[display.key],
@@ -2938,13 +2948,11 @@ final class AppStore: ObservableObject {
             }
             next.displayPreferences[display.key] = normalization.preferences
             changed = true
-            clearedGamma = clearedGamma || normalization.clearedGamma
         }
 
         if changed {
             preferences = next.normalized()
         }
-        return clearedGamma
     }
 
     private func runDDCCommand(
