@@ -180,6 +180,7 @@ final class AppStore: ObservableObject {
     private var hardwarePreviewJournal = HardwarePreviewJournal()
     /// Caches the one-time off-main parse of the offline place index; see `loadedPlaceIndex()`.
     private var placeIndexTask: Task<PlaceIndex, Never>?
+    private let placeIndexLoader: @Sendable () -> PlaceIndex
     private var pendingPreferencesSave: DispatchWorkItem?
     private var pendingDDCMessage: DispatchWorkItem?
     private var ddcWriteJournal = DDCWriteJournal()
@@ -190,7 +191,9 @@ final class AppStore: ObservableObject {
     /// Native backlight has no persisted desired value. If the user moves it during the display
     /// barrier, retain the intent by stable key and replay it only if that owner survives settle.
     private var pendingNativeBrightness: [String: Double] = [:]
-    private var locationMismatchGeneration = 0
+    /// Owns the one in-flight offline place-zone resolution; a newer place, fix, or import
+    /// supersedes an older lookup even if it finishes last.
+    private var locationZoneResolutionGeneration = 0
     /// While a screen wake is settling, display callbacks extend the wake quiet period instead
     /// of replacing it with the shorter hotplug debounce.
     private var wakeRefreshPending = false
@@ -237,14 +240,17 @@ final class AppStore: ObservableObject {
     ///     a service built with the default `.system` I/O here would write real gamma in safe mode.
     ///     Ignored when `gammaService` is nil, so production can never opt in.
     ///   - displayRefreshSleep: test seam for the 400 ms / 1.5 s topology quiet period.
+    ///   - placeIndexLoader: test seam for the offline place index (default: the bundled TSV).
     init(
         nativeBrightnessBackend: any NativeBrightnessControlling = NativeBrightnessBackend(),
         ddcWriteScheduler: DDCWriteScheduler? = nil,
         gammaService: GammaTemperatureService? = nil,
         gammaRestoreRetry: GammaRecoveryScheduler? = nil,
         allowsSafeModeGammaIO: Bool = false,
-        displayRefreshSleep: (@MainActor (Duration) async throws -> Void)? = nil
+        displayRefreshSleep: (@MainActor (Duration) async throws -> Void)? = nil,
+        placeIndexLoader: (@Sendable () -> PlaceIndex)? = nil
     ) {
+        self.placeIndexLoader = placeIndexLoader ?? { PlaceIndex.loadBundled() ?? PlaceIndex() }
         self.displayRefreshSleep = displayRefreshSleep ?? { try await Task.sleep(for: $0) }
         self.nativeBrightnessBackend = nativeBrightnessBackend
         self.ddcWriteScheduler = ddcWriteScheduler ?? DDCWriteScheduler()
@@ -431,7 +437,7 @@ final class AppStore: ObservableObject {
         // Catch "launched after landing": the zone-change notification only helps a running
         // instance, so evaluate the traveling hint once per launch too.
         refreshLocationMismatch()
-        resolveStoredLocationTimeZoneIfNeeded()
+        resolveStoredLocation(naming: false)
 
         // End any schedule-curve preview when the settings window loses key focus — switching
         // apps, clicking another window, or closing it — so a temporary preview never strands the
@@ -523,7 +529,8 @@ final class AppStore: ObservableObject {
     }
 
     /// Sunrise/sunset for the stored coordinates today, or nil if it can't be computed
-    /// (unparseable coordinates, or polar day/night).
+    /// (unparseable coordinates, or polar day/night). The solar day comes from the same
+    /// `LocationZone` the traveling hint uses.
     var solarTimes: SolarCalculator.Times? {
         guard let latitude = Double(preferences.latitude),
               let longitude = Double(preferences.longitude)
@@ -534,7 +541,7 @@ final class AppStore: ObservableObject {
             latitude: latitude,
             longitude: longitude,
             date: Date(),
-            locationTimeZone: TimeZone(identifier: preferences.locationTimeZoneID) ?? .current,
+            locationTimeZone: LocationZone.placeZone(for: preferences) ?? .current,
             outputTimeZone: .current
         )
     }
@@ -588,19 +595,21 @@ final class AppStore: ObservableObject {
             preferences.locationTimeZoneID = ""
             preferences.recoveredInvalidLocation = false
         }
-        nameStoredLocation()
         refreshLocationMismatch()
+        resolveStoredLocation(naming: true)
     }
 
     /// Commit a picked search result: coordinates and display name in one publish. A manual
     /// pick pins the location — Core Location fixes stop overwriting it until the user taps
     /// "Use my location" again.
     func applyPlace(_ place: Place) {
+        // The picked place's own zone wins over any nearest-city lookup still in flight.
+        locationZoneResolutionGeneration += 1
         updateGlobalPreferences { preferences in
             preferences.latitude = String(format: "%.4f", place.latitude)
             preferences.longitude = String(format: "%.4f", place.longitude)
             preferences.locationName = place.displayName
-            preferences.locationTimeZoneID = place.timeZoneID
+            preferences.locationTimeZoneID = LocationZone.validatedID(place.timeZoneID)
             preferences.locationFollowsDevice = false
             preferences.dismissedLocationMismatchKey = ""
             preferences.recoveredInvalidLocation = false
@@ -618,8 +627,9 @@ final class AppStore: ObservableObject {
         if let placeIndexTask {
             return await placeIndexTask.value
         }
+        let loader = placeIndexLoader
         let task = Task.detached(priority: .utility) { () -> PlaceIndex in
-            PlaceIndex.loadBundled() ?? PlaceIndex()
+            loader()
         }
         placeIndexTask = task
         let index = await task.value
@@ -629,46 +639,37 @@ final class AppStore: ObservableObject {
         return index
     }
 
-    /// Label freshly fixed coordinates with the nearest indexed city — offline, no reverse
-    /// geocoding. Skipped if the stored location moved again (or stopped following the
-    /// device) while the index loaded.
-    private func nameStoredLocation() {
+    /// The one offline place-zone resolution (no geocoding service). `naming: true` labels a
+    /// fresh Core Location fix with the nearest indexed city and takes its zone; `naming: false`
+    /// fills only a missing zone (legacy preferences, or an unrecognized id cleared by
+    /// normalization on load/import) and leaves a valid stored zone — a user's pick — alone.
+    /// Generation- and value-checked so a late result never overwrites a newer place, fix, or
+    /// import; when it commits, the traveling hint re-checks against the zone just stored.
+    private func resolveStoredLocation(naming: Bool) {
         let latitude = preferences.latitude
         let longitude = preferences.longitude
+        guard let lat = Double(latitude), let lon = Double(longitude),
+              naming || LocationZone.placeZone(for: preferences) == nil
+        else { return }
+        locationZoneResolutionGeneration += 1
+        let generation = locationZoneResolutionGeneration
         Task { [weak self] in
             guard let self else { return }
             let index = await self.loadedPlaceIndex()
-            guard let lat = Double(latitude), let lon = Double(longitude),
-                  let place = index.nearest(latitude: lat, longitude: lon),
+            guard self.locationZoneResolutionGeneration == generation,
                   self.preferences.latitude == latitude,
                   self.preferences.longitude == longitude,
-                  self.preferences.locationFollowsDevice
+                  naming ? self.preferences.locationFollowsDevice
+                         : LocationZone.placeZone(for: self.preferences) == nil,
+                  let place = index.nearest(latitude: lat, longitude: lon)
             else { return }
             self.updateGlobalPreferences {
-                $0.locationName = place.displayName
-                $0.locationTimeZoneID = place.timeZoneID
+                if naming {
+                    $0.locationName = place.displayName
+                }
+                $0.locationTimeZoneID = LocationZone.validatedID(place.timeZoneID)
             }
-        }
-    }
-
-    /// Legacy preferences predate persisted place zones. Resolve the nearest offline place once;
-    /// a generation/value check prevents a late result from overwriting a newer user selection.
-    private func resolveStoredLocationTimeZoneIfNeeded() {
-        guard preferences.locationTimeZoneID.isEmpty,
-              let latitude = Double(preferences.latitude),
-              let longitude = Double(preferences.longitude)
-        else { return }
-        let originalLatitude = preferences.latitude
-        let originalLongitude = preferences.longitude
-        Task { [weak self] in
-            guard let self else { return }
-            let index = await self.loadedPlaceIndex()
-            guard self.preferences.latitude == originalLatitude,
-                  self.preferences.longitude == originalLongitude,
-                  self.preferences.locationTimeZoneID.isEmpty,
-                  let zone = index.timeZoneID(nearLatitude: latitude, longitude: longitude)
-            else { return }
-            self.updateGlobalPreferences { $0.locationTimeZoneID = zone }
+            self.refreshLocationMismatch()
         }
     }
 
@@ -676,38 +677,12 @@ final class AppStore: ObservableObject {
         updateGlobalPreferences { $0.recoveredInvalidLocation = false }
     }
 
-    /// Re-evaluate the traveling hint (system clock zone vs the schedule's place zone).
-    /// Only Follow-sunset consumes the location, so every other mode clears the hint.
+    /// Re-evaluate the traveling hint (system clock zone vs the schedule's place zone). It
+    /// reads the same stored, validated zone the solar math uses (`LocationZone`), so the hint
+    /// can never warn about a zone the schedule isn't computing in. Only Follow-sunset consumes
+    /// the location, so every other mode clears the hint.
     func refreshLocationMismatch() {
-        locationMismatchGeneration += 1
-        let generation = locationMismatchGeneration
-        guard preferences.scheduleSource == .solar,
-              let latitude = Double(preferences.latitude),
-              let longitude = Double(preferences.longitude)
-        else {
-            setLocationMismatch(nil)
-            return
-        }
-        Task { [weak self] in
-            guard let self else { return }
-            let index = await self.loadedPlaceIndex()
-            // A newer place/mode/zone refresh owns the result, even if this older lookup
-            // happens to finish last.
-            guard self.locationMismatchGeneration == generation else {
-                return
-            }
-            // Re-read after the await: the mode may have changed without starting a refresh.
-            guard self.preferences.scheduleSource == .solar else {
-                self.setLocationMismatch(nil)
-                return
-            }
-            self.setLocationMismatch(LocationStaleness.check(
-                placeZoneID: index.timeZoneID(nearLatitude: latitude, longitude: longitude),
-                systemZone: TimeZone.current,
-                now: Date(),
-                dismissedKey: self.preferences.dismissedLocationMismatchKey
-            ))
-        }
+        setLocationMismatch(LocationZone.mismatch(for: preferences, systemZone: .current, now: Date()))
     }
 
     func dismissLocationMismatch() {
@@ -1513,6 +1488,9 @@ final class AppStore: ObservableObject {
         builtInFollowOffsets = [:]
         reconcileFollowTimer()
         refreshLocationMismatch()
+        // An imported zone that normalization rejected (or a legacy one that never had a zone)
+        // resolves offline here, and the hint re-checks when it commits.
+        resolveStoredLocation(naming: false)
     }
 
     func setStartAtLogin(_ isEnabled: Bool) {

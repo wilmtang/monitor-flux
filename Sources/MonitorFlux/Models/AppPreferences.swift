@@ -501,6 +501,10 @@ struct AppPreferences: Codable, Equatable, Sendable {
             copy.dismissedLocationMismatchKey = Self.defaults.dismissedLocationMismatchKey
             copy.recoveredInvalidLocation = true
         }
+        // An unrecognized zone id (hand edit, import from a newer OS) must not survive: the solar
+        // day and the traveling hint would each fall back differently. Empty means "unknown" and
+        // queues the store's offline nearest-city resolution; see `LocationZone`.
+        copy.locationTimeZoneID = LocationZone.validatedID(copy.locationTimeZoneID)
         copy.displayPreferences = copy.displayPreferences.mapValues { $0.normalized() }
         var recovery = Set(copy.unsafeShortcutRecoveryActions)
         let knownActions = Set(HotKeyAction.allCases.map(\.rawValue))

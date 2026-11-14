@@ -280,8 +280,13 @@ online" row appended under the local suggestions.
 
 The mismatch predicate is pure (`LocationStaleness.check(placeZoneID:systemZone:now:dismissedKey:)`)
 and tested: equal offsets with different ids, the DST asymmetry cases, dismissal re-arming. The
-async place-zone lookup is generation-guarded, so a slow result for an older place, mode, or
-timezone refresh cannot overwrite a newer warning state. The Schedule pane's location states are
+hint and the solar day read **one** place zone (`Support/LocationZone.swift`): the stored
+`locationTimeZoneID` when it names a real zone, never a separate nearest-city guess — so a picked
+city near a zone border warns about the zone the schedule actually uses. Normalization clears an
+unrecognized id (hand edit, import), and an empty zone is "unknown": the solar day falls back to
+the Mac's zone and the hint stays quiet until the store's one offline nearest-city resolution
+commits a zone and re-checks the hint. That resolution is generation- and value-guarded, so a
+slow result for an older place, fix, or import cannot overwrite a newer one. The Schedule pane's location states are
 verifiable offline via the `MONITORFLUX_LOCATION_DEMO=<query>`
 (pins a searched place — `tokyo` trips the hint on a Pacific-time Mac) and
 `MONITORFLUX_LOCATION_QUERY=<prefix>` (opens the row mid-search) launch hooks.

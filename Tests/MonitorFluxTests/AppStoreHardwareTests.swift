@@ -277,6 +277,7 @@ func withSafeAppStore(
     gammaService: GammaTemperatureService? = nil,
     gammaRestoreRetry: GammaRecoveryScheduler? = nil,
     displayRefreshSleep: (@MainActor (Duration) async -> Void)? = nil,
+    placeIndexLoader: (@Sendable () -> PlaceIndex)? = nil,
     _ body: (AppStore) throws -> Void
 ) rethrows {
     _ = NSApplication.shared
@@ -308,7 +309,7 @@ func withSafeAppStore(
     try body(AppStore(nativeBrightnessBackend: backend, ddcWriteScheduler: scheduler,
                       gammaService: gammaService, gammaRestoreRetry: gammaRestoreRetry,
                       allowsSafeModeGammaIO: gammaService != nil,
-                      displayRefreshSleep: refreshSleep))
+                      displayRefreshSleep: refreshSleep, placeIndexLoader: placeIndexLoader))
 }
 
 struct UnavailableTestBacklight: NativeBrightnessControlling {
