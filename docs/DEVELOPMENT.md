@@ -18,7 +18,7 @@ MONITORFLUX_SAFE_MODE=1
 ```
 
 Every hardware-writing path in `AppStore` is guarded on `safeMode` — `reconcileColor` (gamma),
-`restoreColorTables`, `runDDCCommand` (brightness/contrast), `applyVolume`, `setNativeBrightness`,
+`runDDCCommand` (brightness/contrast), `applyVolume`, `setNativeBrightness`,
 Follow built-in brightness (offsets still tracked, no external writes), `reconcileShades`
 (AirPlay overlays), and the media-key `CGEventTap` (not started). What still
 runs: all windows/controls, preferences load/save, the display list + hotplug, location/solar

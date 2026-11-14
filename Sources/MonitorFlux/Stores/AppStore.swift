@@ -152,8 +152,16 @@ final class AppStore: ObservableObject {
     private let osd = OSDController()
     private let hotKeyCenter = HotKeyCenter()
     private let shortcutRecordingSession = ShortcutRecordingSession()
-    private let gammaService = GammaTemperatureService()
+    private let gammaService: GammaTemperatureService
     private let gammaRecovery = GammaRecoveryScheduler()
+    /// Bounded retry episode for failed restores, independent of `gammaRecovery` (which observes
+    /// late topology resets and only runs while output is desired). Armed once per new failure,
+    /// topology settle, or explicit retry — never restarted by its own ticks.
+    private let gammaRestoreRetry: GammaRecoveryScheduler
+    private var armedRestoreOwners: Set<GammaOwnership> = []
+    /// Test seam: an injected gamma service owns its (fake) LUT I/O, so the store may drive it
+    /// in safe mode. Safe mode still blocks every other hardware writer.
+    private let gammaServiceIsInjected: Bool
     /// Software dimming for AirPlay/virtual displays, which ignore gamma (see `ShadeController`).
     private let shadeController = ShadeController()
     /// Builds and re-anchors the settings and onboarding windows (see `WindowCoordinator`).
@@ -183,7 +191,6 @@ final class AppStore: ObservableObject {
     /// Native backlight has no persisted desired value. If the user moves it during the display
     /// barrier, retain the intent by stable key and replay it only if that owner survives settle.
     private var pendingNativeBrightness: [String: Double] = [:]
-    private var pendingGammaRestore = false
     private var locationMismatchGeneration = 0
     /// While a screen wake is settling, display callbacks extend the wake quiet period instead
     /// of replacing it with the shorter hotplug debounce.
@@ -220,10 +227,15 @@ final class AppStore: ObservableObject {
 
     init(
         nativeBrightnessBackend: any NativeBrightnessControlling = NativeBrightnessBackend(),
-        ddcWriteScheduler: DDCWriteScheduler? = nil
+        ddcWriteScheduler: DDCWriteScheduler? = nil,
+        gammaService: GammaTemperatureService? = nil,
+        gammaRestoreRetry: GammaRecoveryScheduler? = nil
     ) {
         self.nativeBrightnessBackend = nativeBrightnessBackend
         self.ddcWriteScheduler = ddcWriteScheduler ?? DDCWriteScheduler()
+        self.gammaService = gammaService ?? GammaTemperatureService()
+        gammaServiceIsInjected = gammaService != nil
+        self.gammaRestoreRetry = gammaRestoreRetry ?? GammaRecoveryScheduler()
         let environment = ProcessInfo.processInfo.environment
         safeMode = LaunchEnvironment.usesSafeMode(environment)
         persistenceSuppressed = LaunchEnvironment.suppressesPersistence(environment)
@@ -770,6 +782,10 @@ final class AppStore: ObservableObject {
 
     private func beginTopologySettlement() {
         gammaRecovery.cancel()
+        // Routes are about to change. The settled reconcile re-arms one fresh bounded episode
+        // for any restore still owed by a surviving owner.
+        gammaRestoreRetry.cancel()
+        armedRestoreOwners.removeAll()
         cancelScheduledColorUpdate()
         // Every callback invalidates any older idle completion, including while the barrier
         // is already held. That completion must not bypass the newest callback's quiet period.
@@ -821,12 +837,7 @@ final class AppStore: ObservableObject {
             guard let display = displays.first(where: { $0.key == persistentKey }) else { continue }
             setNativeBrightness(value, for: display)
         }
-        if pendingGammaRestore {
-            pendingGammaRestore = false
-            restoreColorTables()
-        } else {
-            startGammaRecovery()
-        }
+        startGammaRecovery()
     }
 
     private func startGammaRecovery() {
@@ -1322,6 +1333,11 @@ final class AppStore: ObservableObject {
     }
 
     func updateGlobalPreferences(_ update: (inout AppPreferences) -> Void) {
+        updateGlobalPreferencesReportingChange(update)
+    }
+
+    @discardableResult
+    private func updateGlobalPreferencesReportingChange(_ update: (inout AppPreferences) -> Void) -> Bool {
         var next = preferences
         update(&next)
         let normalized = next.normalized()
@@ -1330,9 +1346,10 @@ final class AppStore: ObservableObject {
         // DDC to whole percent) — so most drag ticks would otherwise re-render every view
         // observing the store at mouse-event rate. That was the visible slider lag.
         guard normalized != preferences else {
-            return
+            return false
         }
         preferences = normalized
+        return true
     }
 
     @discardableResult
@@ -2211,6 +2228,7 @@ final class AppStore: ObservableObject {
     func prepareForTermination() {
         flushPendingPreferencesSave()
         gammaRecovery.cancel()
+        gammaRestoreRetry.cancel()
         timer?.invalidate()
         cancelScheduledColorUpdate()
         followTimer?.invalidate()
@@ -2220,7 +2238,6 @@ final class AppStore: ObservableObject {
         topologyRefreshRevision += 1
         topologyIsSettling = true
         ddcWriteScheduler.replaceValidConnections([])
-        pendingGammaRestore = false
         pendingNativeBrightness.removeAll()
         _ = hardwarePreviewJournal.end()
         if !safeMode {
@@ -2229,36 +2246,50 @@ final class AppStore: ObservableObject {
         shadeController.removeAll()
     }
 
-    func restoreColorTables() {
-        gammaRecovery.cancel()
-        cancelScheduledColorUpdate()
-        guard !topologyIsSettling else {
-            pendingGammaRestore = true
-            return
-        }
-        guard !safeMode else {
-            return
-        }
-        // Only reset the tables if we wrote gamma this session — a no-write session must not
-        // flicker on quit or clobber another color app's tables with a ColorSync reset.
-        gammaService.restoreIfWritten()
-        // Lift any AirPlay/virtual shade overlays too, so those screens return to full brightness
-        // on quit (the shade isn't a gamma table, so the gamma restore above doesn't clear it).
-        shadeController.removeAll()
-        currentTemperature = nil
-        colorMessage = "Color restored"
-    }
-
     func disableColorAndRestore() {
         // `didSet` -> `reconcileColor` restores the tables, nils the temperature,
         // and updates `colorMessage` from the gamma service.
-        updateGlobalPreferences { preferences in
+        let changed = updateGlobalPreferencesReportingChange { preferences in
             preferences.colorMode = .off
             // Software dimming is independent of warmth's mode, so the escape hatch must also
             // neutralize it — otherwise the tables would stay darkened after "restore".
             for key in preferences.displayPreferences.keys {
                 preferences.displayPreferences[key]?.gammaBrightness = 100
             }
+        }
+        // Pressing it again with output already neutral is an explicit retry of a failed restore:
+        // the equality gate above suppressed the reconcile, so attempt once now and give the
+        // retry a fresh bounded window. Healthy state (nothing owed) does nothing.
+        if !changed, !gammaService.pendingRestoreOwners.isEmpty {
+            armedRestoreOwners.removeAll()
+            reconcileColor()
+        }
+    }
+
+    /// Arm one bounded restore-retry episode when a restore owner newly fails; cancel it once
+    /// nothing is owed. Called after every apply, so it must not restart a running episode (that
+    /// would turn a bounded window into indefinite polling): an owner already armed stays armed
+    /// until it succeeds, leaves, or a topology change / explicit retry clears the armed set.
+    private func reconcileRestoreRetry() {
+        let pending = gammaService.pendingRestoreOwners
+        armedRestoreOwners.formIntersection(pending)
+        guard !pending.isEmpty else {
+            gammaRestoreRetry.cancel()
+            return
+        }
+        guard !pending.isSubset(of: armedRestoreOwners) else { return }
+        armedRestoreOwners = pending
+        AppLog.gamma.notice("Color restore failed; retrying briefly")
+        gammaRestoreRetry.start { [weak self] in
+            guard let self else { return }
+            guard !self.topologyIsSettling else {
+                self.gammaRestoreRetry.cancel()
+                return
+            }
+            // Rebind first so a profile that changed since the failure fences the old baseline.
+            self.gammaService.reconcileDisplayOwnership(displays: self.displays)
+            // Current preferences (or a held preview) still own the target; this only retries.
+            self.reconcileColor()
         }
     }
 
@@ -2280,7 +2311,7 @@ final class AppStore: ObservableObject {
             colorMessage = "Waiting for displays…"
             return
         }
-        guard !safeMode else {
+        guard !safeMode || gammaServiceIsInjected else {
             if colorMessage != "Safe mode — warmth not applied" {
                 colorMessage = "Safe mode — warmth not applied"
             }
@@ -2305,6 +2336,7 @@ final class AppStore: ObservableObject {
         if colorMessage != message {
             colorMessage = message
         }
+        reconcileRestoreRetry()
     }
 
     /// Read the gamma LUT back to notice another app (Night Shift, f.lux…) fighting us for the

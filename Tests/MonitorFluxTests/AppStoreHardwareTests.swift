@@ -233,6 +233,8 @@ final class AppStoreHardwareTests: XCTestCase {
 func withSafeAppStore(
     backend: any NativeBrightnessControlling = UnavailableTestBacklight(),
     scheduler: DDCWriteScheduler? = nil,
+    gammaService: GammaTemperatureService? = nil,
+    gammaRestoreRetry: GammaRecoveryScheduler? = nil,
     _ body: (AppStore) throws -> Void
 ) rethrows {
     _ = NSApplication.shared
@@ -256,7 +258,8 @@ func withSafeAppStore(
         for key in overrides.keys { unsetenv(key) }
         for (key, value) in previous { setenv(key, value, 1) }
     }
-    try body(AppStore(nativeBrightnessBackend: backend, ddcWriteScheduler: scheduler))
+    try body(AppStore(nativeBrightnessBackend: backend, ddcWriteScheduler: scheduler,
+                      gammaService: gammaService, gammaRestoreRetry: gammaRestoreRetry))
 }
 
 struct UnavailableTestBacklight: NativeBrightnessControlling {

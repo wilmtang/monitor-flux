@@ -74,6 +74,9 @@ final class GammaTemperatureService {
     /// for a reset-only session.
     private var didAttemptSessionReset = false
     private var didWriteAdjustment = false
+    /// Owners whose last restore (or re-adjustment) write failed and whose captured baseline is
+    /// still owed. Kept by physical/profile owner so routing churn cannot retarget it.
+    private var failedRestoreOwners: Set<GammaOwnership> = []
     private let io: GammaTableIO
 
     init(io: GammaTableIO = .system) {
@@ -85,6 +88,18 @@ final class GammaTemperatureService {
         var appliedCount: Int
         var didAttemptSessionReset: Bool
         var didWriteAdjustment: Bool
+    }
+
+    /// Failed restores that can be retried right now: the owner still holds a captured baseline
+    /// at a writable route. Deliberately not `!baselines.isEmpty` — a healthy active session owns
+    /// baselines too. Parked mirror children stay owed but are not retryable until unmirrored.
+    var pendingRestoreOwners: Set<GammaOwnership> {
+        var result: Set<GammaOwnership> = []
+        for (displayID, owner) in ownershipByDisplayID
+        where baselines[displayID] != nil && failedRestoreOwners.contains(owner) {
+            result.insert(owner)
+        }
+        return result
     }
 
     var debugState: DebugState {
@@ -159,6 +174,7 @@ final class GammaTemperatureService {
                 let baseline = try baselineTables(for: displayID, ownership: ownership)
                 let adjusted = scaledTables(from: baseline, adjustment: adjustment)
                 try setTables(adjusted, for: displayID)
+                failedRestoreOwners.remove(ownership)
                 appliedAdjustments[displayID] = adjustment
                 didWriteAdjustment = true
                 applied += 1
@@ -195,6 +211,7 @@ final class GammaTemperatureService {
         topologySignature = []
         didAttemptSessionReset = false
         didWriteAdjustment = false
+        failedRestoreOwners.removeAll()
     }
 
     /// Quit-path restore: reset the color tables only when this session actually wrote gamma.
@@ -213,6 +230,7 @@ final class GammaTemperatureService {
     /// Neutral `apply` instead keeps them parked until the child becomes writable again.
     func restoreIfWritten() {
         mirroredSnapshots.removeAll()
+        pruneFailedRestoreOwners()
         guard didWriteAdjustment || !baselines.isEmpty else {
             return
         }
@@ -333,6 +351,18 @@ final class GammaTemperatureService {
 
         currentOwnershipByDisplayID = nextOwnership
         topologySignature = signature(for: displays)
+        pruneFailedRestoreOwners()
+    }
+
+    /// A failed restore stays owed only while its owner still holds a baseline (at a route or
+    /// parked). An owner that left, or whose profile changed, is no longer ours to restore.
+    private func pruneFailedRestoreOwners() {
+        guard !failedRestoreOwners.isEmpty else { return }
+        var owed = Set(mirroredSnapshots.keys)
+        for (displayID, owner) in ownershipByDisplayID where baselines[displayID] != nil {
+            owed.insert(owner)
+        }
+        failedRestoreOwners.formIntersection(owed)
     }
 
     private func retain(_ snapshot: OwnershipSnapshot, at displayID: CGDirectDisplayID) {
@@ -393,8 +423,10 @@ final class GammaTemperatureService {
             guard let baseline = baselines[id] else {
                 continue
             }
+            let owner = ownershipByDisplayID[id]
             do {
                 try io.write(baseline, id)
+                if let owner { failedRestoreOwners.remove(owner) }
                 baselines[id] = nil
                 appliedAdjustments[id] = nil
                 lastSetTables[id] = nil
@@ -403,6 +435,7 @@ final class GammaTemperatureService {
                 // A failed restore remains owned and retryable. Forgetting this baseline can leave
                 // the display modified forever while the UI claims color is off.
                 failures += 1
+                if let owner { failedRestoreOwners.insert(owner) }
                 AppLog.gamma.error("Gamma restore failed on display \(id, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
