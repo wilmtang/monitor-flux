@@ -31,4 +31,21 @@ final class DiagnosticsFormattingTests: XCTestCase {
             store.prepareForTermination()
         }
     }
+
+    func testCopiedReportUsesSharedConflictLineAndUserDisplayOrder() {
+        withSafeAppStore { store in
+            let detected = store.displays
+            XCTAssertGreaterThanOrEqual(detected.count, 2)
+            XCTAssertEqual(Set(detected.map(\.name)).count, detected.count, "fixture names must be distinct")
+            store.setDisplayOrder(detected.map(\.key).reversed())
+            let report = DiagnosticsReport(store: store)
+            let lines = report.text().components(separatedBy: "\n")
+
+            XCTAssertEqual(lines.filter { $0.hasPrefix("Gamma conflict:") }, ["Gamma conflict: None detected"])
+            XCTAssertEqual(report.gammaConflictSummary, "None detected", "pane row and report share the string")
+            let reportedDisplays = lines.filter { $0.hasPrefix("Display: ") }.map { String($0.dropFirst(9)) }
+            XCTAssertEqual(reportedDisplays, detected.reversed().map(\.name))
+            store.prepareForTermination()
+        }
+    }
 }

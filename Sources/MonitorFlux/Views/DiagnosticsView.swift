@@ -16,6 +16,8 @@ struct DiagnosticsView: View {
     @State private var resetMessage: String?
     @State private var showResetConfirmation = false
 
+    private var report: DiagnosticsReport { DiagnosticsReport(store: store) }
+
     var body: some View {
         Form {
             appSection
@@ -75,12 +77,12 @@ struct DiagnosticsView: View {
                 value: store.schedulePreviewMinute.map { "Scrubbing \(MinuteFormatting.label(for: $0))" } ?? "None"
             )
             if let times = store.solarTimes {
-                LabeledContent("Sunrise today", value: solarLabel(times.sunriseMinutes))
-                LabeledContent("Sunset today", value: solarLabel(times.sunsetMinutes))
+                LabeledContent("Sunrise today", value: report.solarLabel(times.sunriseMinutes))
+                LabeledContent("Sunset today", value: report.solarLabel(times.sunsetMinutes))
             }
             LabeledContent(
                 "Gamma conflict",
-                value: gammaConflictSummary
+                value: report.gammaConflictSummary
             )
         }
     }
@@ -97,7 +99,7 @@ struct DiagnosticsView: View {
         let preferences = store.displayPreferences(for: display)
         let bounds = CGDisplayBounds(display.id)
         return Section(display.name) {
-            LabeledContent("Kind", value: displayKind(display))
+            LabeledContent("Kind", value: report.displayKind(display))
             LabeledContent("Resolution", value: display.frameDescription)
             LabeledContent("Position", value: "(\(Int(bounds.origin.x)), \(Int(bounds.origin.y)))")
             LabeledContent("Display ID") {
@@ -129,9 +131,9 @@ struct DiagnosticsView: View {
                     value: "Brightness \(preferences.hardwareBrightness)% · Contrast \(preferences.hardwareContrast)% · Volume \(preferences.hardwareVolume)%"
                 )
             }
-            LabeledContent("Dimming", value: dimmingLabel(display, preferences))
+            LabeledContent("Dimming", value: report.dimmingLabel(display, preferences))
             LabeledContent("Warmth opt-in", value: preferences.colorEnabled ? "On" : "Off")
-            LabeledContent("Scheduled", value: scheduledControlsLabel(display, preferences))
+            LabeledContent("Scheduled", value: report.scheduledControlsLabel(display, preferences))
         }
     }
 
@@ -186,19 +188,38 @@ struct DiagnosticsView: View {
         }
     }
 
+    // MARK: - Report
+
+    private func copyReport() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(report.text(), forType: .string)
+        copiedReport = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            copiedReport = false
+        }
+    }
+}
+
+/// The Diagnostics pane's labels and its copied plain-text report, built from the store alone so
+/// the pane and the report share every string and the report text is unit-testable.
+@MainActor
+struct DiagnosticsReport {
+    let store: AppStore
+
     // MARK: - Formatting
 
-    private func solarLabel(_ minutes: Int?) -> String {
+    func solarLabel(_ minutes: Int?) -> String {
         minutes.map(MinuteFormatting.label(for:)) ?? "—"
     }
 
-    private func displayKind(_ display: DisplayInfo) -> String {
+    func displayKind(_ display: DisplayInfo) -> String {
         display.isVirtual ? "\(display.kindLabel) · AirPlay/virtual" : display.kindLabel
     }
 
     /// One line summarizing how this display dims: the mode plus both live components,
     /// e.g. "Automatic · DDC 70% · software 100%".
-    private func dimmingLabel(_ display: DisplayInfo, _ preferences: DisplayPreferences) -> String {
+    func dimmingLabel(_ display: DisplayInfo, _ preferences: DisplayPreferences) -> String {
         if display.isVirtual {
             return "Software (overlay) · \(min(100, preferences.gammaBrightness))%"
         }
@@ -218,7 +239,7 @@ struct DiagnosticsView: View {
     /// excluded (the macOS-managed built-in backlight, or contrast with no DDC path). A flag
     /// that's on but inert is called out rather than hidden: that's exactly the kind of
     /// "why isn't this doing anything" a bug report needs.
-    private func scheduledControlsLabel(_ display: DisplayInfo, _ preferences: DisplayPreferences) -> String {
+    func scheduledControlsLabel(_ display: DisplayInfo, _ preferences: DisplayPreferences) -> String {
         var scheduled: [String] = []
         if store.isBrightnessScheduled(display) {
             scheduled.append("brightness \(preferences.dayBrightness)→\(preferences.nightBrightness)%")
@@ -233,25 +254,13 @@ struct DiagnosticsView: View {
         return scheduled.isEmpty ? "Nothing" : scheduled.joined(separator: " · ")
     }
 
-    // MARK: - Report
-
-    private func copyReport() {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(reportText(), forType: .string)
-        copiedReport = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            copiedReport = false
-        }
-    }
-
-    private var gammaConflictSummary: String {
+    var gammaConflictSummary: String {
         GammaConflictApp.diagnosticsSummary(detected: store.gammaConflictDetected, apps: store.gammaConflictApps)
     }
 
     /// The whole pane as plain text, mirroring the rows above so the report and the screen
     /// can't drift apart in structure.
-    private func reportText() -> String {
+    func text() -> String {
         var lines: [String] = []
         lines.append("MonitorFlux Diagnostics")
         lines.append("Version: \(AppInfo.version)")
