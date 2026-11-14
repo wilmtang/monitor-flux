@@ -73,6 +73,7 @@ final class DDCWriteScheduler {
     private var lastStart: [DDCWriteKey: DispatchTime] = [:]
     private var wakeItem: DispatchWorkItem?
     private var idleCallbacks: [@MainActor () -> Void] = []
+    private var isDrainingIdleCallbacks = false
 
     init(
         interval: TimeInterval = 0.045,
@@ -85,11 +86,29 @@ final class DDCWriteScheduler {
     var pendingCount: Int { pending.count }
     var hasActiveCommand: Bool { active != nil }
 
+    /// Run `callback` once no command is active or pending. Callbacks run exactly once, in
+    /// registration order. Reentrancy: a callback that queues new work leaves the remaining
+    /// callbacks registered until the scheduler is idle again; one registered from inside a
+    /// callback runs after every callback already waiting, never ahead of them.
     func whenIdle(_ callback: @escaping @MainActor () -> Void) {
-        if active == nil, pending.isEmpty {
+        if active == nil, pending.isEmpty, idleCallbacks.isEmpty, !isDrainingIdleCallbacks {
             callback()
         } else {
             idleCallbacks.append(callback)
+            drainIdleCallbacksIfIdle()
+        }
+    }
+
+    /// The single idle-notification path, invoked after every transition that can empty the
+    /// queue: a finished command and an invalidation that drops pending-only work.
+    private func drainIdleCallbacksIfIdle() {
+        guard !isDrainingIdleCallbacks else { return }
+        isDrainingIdleCallbacks = true
+        defer { isDrainingIdleCallbacks = false }
+        while active == nil, pending.isEmpty, !idleCallbacks.isEmpty {
+            // Remove before invoking so a callback can never run twice.
+            let callback = idleCallbacks.removeFirst()
+            callback()
         }
     }
 
@@ -102,6 +121,8 @@ final class DDCWriteScheduler {
         fairKeys.removeAll { pending[$0] == nil }
         lastStart = lastStart.filter { connections.contains($0.key.connection) }
         reschedulePump()
+        // Dropping throttled pending-only work can empty the queue without any `finish`.
+        drainIdleCallbacksIfIdle()
     }
 
     /// Submit the latest desired command for a connection/control. The first value starts on the
@@ -210,10 +231,6 @@ final class DDCWriteScheduler {
             fairKeys.append(repeated)
         }
         pump()
-        if active == nil, pending.isEmpty, !idleCallbacks.isEmpty {
-            let callbacks = idleCallbacks
-            idleCallbacks.removeAll()
-            callbacks.forEach { $0() }
-        }
+        drainIdleCallbacksIfIdle()
     }
 }

@@ -142,6 +142,116 @@ final class DDCWriteSchedulerTests: XCTestCase {
         XCTAssertEqual(Set(state.values), [70, 80])
     }
 
+    // MARK: F-01 — idle callbacks fire whenever the queue empties
+
+    /// A long throttle leaves the second value pending with nothing active, deterministically.
+    private func pendingOnly(_ scheduler: DDCWriteScheduler, token: DDCConnectionToken) {
+        scheduler.replaceValidConnections([token])
+        let key = DDCWriteKey(connection: token, control: "brightness")
+        let done = expectation(description: "leading write completed")
+        scheduler.schedule(key: key, operation: {}, completion: { _ in done.fulfill() })
+        wait(for: [done], timeout: 2)
+        scheduler.schedule(key: key, operation: { XCTFail("invalidated pending write ran") }, completion: { _ in })
+        XCTAssertFalse(scheduler.hasActiveCommand)
+        XCTAssertEqual(scheduler.pendingCount, 1)
+    }
+
+    func testInvalidatingPendingOnlyWorkFiresIdleCallbacksOnceInOrder() {
+        let scheduler = DDCWriteScheduler(interval: 10)
+        pendingOnly(scheduler, token: connection(generation: 1, id: 7, key: "panel"))
+        var order: [Int] = []
+        for index in 1...3 { scheduler.whenIdle { order.append(index) } }
+        XCTAssertEqual(order, [], "pending work is still queued")
+
+        scheduler.replaceValidConnections([])
+        XCTAssertEqual(order, [1, 2, 3])
+        scheduler.replaceValidConnections([])
+        scheduler.whenIdle { order.append(4) }
+        XCTAssertEqual(order, [1, 2, 3, 4], "each callback exactly once; idle registration runs immediately")
+    }
+
+    func testCallbackThatQueuesWorkDefersRemainingCallbacksAndNestedOnesRunLast() {
+        let scheduler = DDCWriteScheduler(interval: 10)
+        let old = connection(generation: 1, id: 7, key: "panel")
+        let new = connection(generation: 2, id: 7, key: "panel")
+        pendingOnly(scheduler, token: old)
+        let gate = DispatchSemaphore(value: 0)
+        let entered = expectation(description: "new work entered")
+        let allRan = expectation(description: "all callbacks ran")
+        var order: [String] = []
+
+        scheduler.whenIdle {
+            order.append("first")
+            scheduler.schedule(key: .init(connection: new, control: "brightness"), operation: {
+                entered.fulfill()
+                gate.wait()
+            }, completion: { _ in order.append("work") })
+            scheduler.whenIdle {
+                order.append("nested")
+                allRan.fulfill()
+            }
+        }
+        scheduler.whenIdle { order.append("second") }
+
+        scheduler.replaceValidConnections([new])
+        XCTAssertEqual(order, ["first"], "queued work keeps the remaining callbacks waiting")
+        XCTAssertTrue(scheduler.hasActiveCommand)
+        wait(for: [entered], timeout: 2)
+        gate.signal()
+        wait(for: [allRan], timeout: 2)
+        XCTAssertEqual(order, ["first", "work", "second", "nested"])
+    }
+
+    func testCallbackRegisteredWhileDrainingNeverOvertakesWaitingCallbacks() {
+        let scheduler = DDCWriteScheduler(interval: 10)
+        pendingOnly(scheduler, token: connection(generation: 1, id: 7, key: "panel"))
+        var order: [String] = []
+        scheduler.whenIdle {
+            order.append("a")
+            scheduler.whenIdle { order.append("nested") }
+            // Reentrant invalidation from inside a callback must not drain recursively.
+            scheduler.replaceValidConnections([])
+        }
+        scheduler.whenIdle { order.append("b") }
+
+        scheduler.replaceValidConnections([])
+        XCTAssertEqual(order, ["a", "b", "nested"])
+    }
+
+    func testInvalidatingActiveCommandWaitsForWorkerCompletion() {
+        let scheduler = DDCWriteScheduler(interval: 0)
+        let token = connection(generation: 1, id: 7, key: "panel")
+        scheduler.replaceValidConnections([token])
+        let gate = DispatchSemaphore(value: 0)
+        let entered = expectation(description: "backend entered")
+        let idle = expectation(description: "idle after worker")
+        var fired = 0
+        scheduler.schedule(key: .init(connection: token, control: "brightness"), operation: {
+            entered.fulfill()
+            gate.wait()
+        }, completion: { _ in XCTFail("invalidated completion must be ignored") })
+        wait(for: [entered], timeout: 2)
+        scheduler.whenIdle { fired += 1; idle.fulfill() }
+
+        scheduler.replaceValidConnections([])
+        XCTAssertEqual(fired, 0, "an entered backend call cannot be abandoned")
+        gate.signal()
+        wait(for: [idle], timeout: 2)
+        XCTAssertEqual(fired, 1)
+    }
+
+    func testStoreInvalidatesBeforeRegisteringItsIdleBarrier() {
+        // Counterexample retained from the audit: the store's own refresh already invalidates
+        // before registering, so the original "permanent deadlock" never reproduced there.
+        let scheduler = DDCWriteScheduler(interval: 10)
+        withSafeAppStore(scheduler: scheduler) { store in
+            pendingOnly(scheduler, token: connection(generation: 99, id: 7, key: "probe"))
+            store.refreshDisplays()
+            XCTAssertFalse(store.topologyIsSettling)
+            XCTAssertEqual(scheduler.pendingCount, 0)
+        }
+    }
+
     private func connection(generation: Int, id: CGDirectDisplayID, key: String) -> DDCConnectionToken {
         DDCConnectionToken(generation: generation, routingID: id, effectiveID: id, persistentKey: key)
     }
