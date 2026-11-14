@@ -129,7 +129,21 @@ final class LocationZoneTests: XCTestCase {
         XCTAssertTrue(condition(), "condition not reached", file: file, line: line)
     }
 
-    private func drain() { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+    /// Wait until every offline lookup already awaiting the place index has run its post-load
+    /// main-actor step: await the (shared, cached) index load, then take one more main-actor hop
+    /// so continuations resumed by the same load are drained first.
+    private func settleResolutions(_ store: AppStore) {
+        let loaded = expectation(description: "place index loaded")
+        Task { @MainActor in
+            _ = await store.loadedPlaceIndex()
+            await Task.yield()
+            loaded.fulfill()
+        }
+        wait(for: [loaded], timeout: 2)
+        let hop = expectation(description: "main actor drained")
+        DispatchQueue.main.async { hop.fulfill() }
+        wait(for: [hop], timeout: 2)
+    }
 
     func testInvalidZoneImportResolvesOfflineThenRefreshesHint() throws {
         let far = farZoneID
@@ -163,7 +177,7 @@ final class LocationZoneTests: XCTestCase {
             // hint follows it rather than the index.
             let mac = TimeZone.current.identifier
             _ = try store.importPreferences(from: importData(zoneID: mac))
-            drain()
+            settleResolutions(store)
             XCTAssertEqual(store.preferences.locationTimeZoneID, mac)
             XCTAssertNil(store.locationMismatch, "the stored zone is the Mac's own; the far nearest city is ignored")
             store.prepareForTermination()
@@ -173,7 +187,7 @@ final class LocationZoneTests: XCTestCase {
     func testMissingIndexLeavesZoneUnknownWithConsistentFallback() throws {
         try withSafeAppStore(placeIndexLoader: { PlaceIndex() }) { store in
             _ = try store.importPreferences(from: importData(zoneID: "Invalid/Zone"))
-            drain()
+            settleResolutions(store)
             XCTAssertEqual(store.preferences.locationTimeZoneID, "")
             XCTAssertNil(store.locationMismatch)
             let times = try XCTUnwrap(store.solarTimes)
@@ -181,6 +195,33 @@ final class LocationZoneTests: XCTestCase {
                                                  locationTimeZone: .current, outputTimeZone: .current)
             XCTAssertEqual(times.sunriseMinutes, expected.sunriseMinutes)
             XCTAssertEqual(times.sunsetMinutes, expected.sunsetMinutes)
+            store.prepareForTermination()
+        }
+    }
+
+    func testImportFencesAnInFlightDeviceFixLookupWithTheSameCoordinates() throws {
+        // Only the generation can fence this: the import keeps the same coordinates and keeps
+        // following the device, so the naming lookup's value checks all still pass.
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let index = fixtureIndex(zoneID: farZoneID)
+        try withSafeAppStore(placeIndexLoader: { gate.wait(); return index }) { store in
+            store.applyLocation(.init(latitude: 35.6895, longitude: 139.6917))
+            XCTAssertEqual(store.preferences.locationTimeZoneID, "", "naming lookup now in flight")
+            let mac = TimeZone.current.identifier
+            var imported = solarPreferences(zoneID: mac)
+            imported.locationFollowsDevice = true
+            imported.locationName = "Imported Name"
+            imported.colorMode = .off
+            imported.keyboardControlEnabled = false
+            imported.followBuiltInBrightness = false
+            XCTAssertEqual(imported.latitude, store.preferences.latitude)
+            XCTAssertEqual(imported.longitude, store.preferences.longitude)
+            _ = try store.importPreferences(from: JSONEncoder().encode(imported))
+            gate.signal()
+            settleResolutions(store)
+            XCTAssertEqual(store.preferences.locationTimeZoneID, mac)
+            XCTAssertEqual(store.preferences.locationName, "Imported Name")
             store.prepareForTermination()
         }
     }
@@ -199,7 +240,7 @@ final class LocationZoneTests: XCTestCase {
             """).search("London").first)
             store.applyPlace(picked)
             gate.signal()
-            drain()
+            settleResolutions(store)
             XCTAssertEqual(store.preferences.locationTimeZoneID, "Europe/London")
             XCTAssertEqual(store.locationMismatch,
                            LocationZone.mismatch(for: store.preferences, systemZone: .current, now: Date()))

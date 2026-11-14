@@ -255,12 +255,6 @@ struct PlaceIndex: Sendable {
         return best.map { place(for: $0.record) }
     }
 
-    /// The IANA zone of the place nearest the given stored coordinates — the "where the
-    /// schedule thinks you are" side of the traveling-mismatch check.
-    func timeZoneID(nearLatitude latitude: Double, longitude: Double) -> String? {
-        nearest(latitude: latitude, longitude: longitude)?.timeZoneID
-    }
-
     // MARK: - Internals
 
     private func place(for record: CityRecord) -> Place {

@@ -33,7 +33,8 @@ final class AuditPerformanceProbeTests: XCTestCase {
             ("place.search.exact_zip", 120, { index.search("94107").count }),
             ("place.search.coordinate", 120, { index.search("47.61, -122.33").count }),
             ("place.nearest", 120, { index.nearest(latitude: -33.87, longitude: 151.21) == nil ? 0 : 1 }),
-            ("place.mismatch_nearest", 120, { index.timeZoneID(nearLatitude: 35.68, longitude: 139.69) == nil ? 0 : 1 }),
+            // The offline place-zone resolution: nearest city's zone for a fix or legacy location.
+            ("place.zone_resolution_nearest", 120, { index.nearest(latitude: 35.68, longitude: 139.69)?.timeZoneID == nil ? 0 : 1 }),
         ]
 
         for (name, count, operation) in probes {

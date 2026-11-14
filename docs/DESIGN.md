@@ -286,8 +286,8 @@ city near a zone border warns about the zone the schedule actually uses. Normali
 unrecognized id (hand edit, import), and an empty zone is "unknown": the solar day falls back to
 the Mac's zone and the hint stays quiet until the store's one offline nearest-city resolution
 commits a zone and re-checks the hint. That resolution is generation- and value-guarded, so a
-slow result for an older place, fix, or import cannot overwrite a newer one. The Schedule pane's location states are
-verifiable offline via the `MONITORFLUX_LOCATION_DEMO=<query>`
+slow result for an older place, fix, or import cannot overwrite a newer one. The Schedule pane's
+location states are verifiable offline via the `MONITORFLUX_LOCATION_DEMO=<query>`
 (pins a searched place — `tokyo` trips the hint on a Pacific-time Mac) and
 `MONITORFLUX_LOCATION_QUERY=<prefix>` (opens the row mid-search) launch hooks.
 

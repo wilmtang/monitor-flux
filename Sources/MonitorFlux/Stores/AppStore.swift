@@ -588,7 +588,7 @@ final class AppStore: ObservableObject {
     /// `.solar` made "Set times" impossible to keep across a relaunch. Skipped entirely while
     /// a searched place holds the location (`locationFollowsDevice == false`) — the same
     /// every-launch re-delivery would silently clobber the manual choice.
-    private func applyLocation(_ coordinate: CLLocationCoordinate2D) {
+    func applyLocation(_ coordinate: CLLocationCoordinate2D) {
         guard preferences.locationFollowsDevice else {
             return
         }
@@ -1508,8 +1508,11 @@ final class AppStore: ObservableObject {
         builtInFollowOffsets = [:]
         reconcileFollowTimer()
         refreshLocationMismatch()
-        // An imported zone that normalization rejected (or a legacy one that never had a zone)
-        // resolves offline here, and the hint re-checks when it commits.
+        // The replacement owns the location now: fence any lookup still in flight (a device-fix
+        // naming lookup with the same coordinates would otherwise commit over it). An imported
+        // zone that normalization rejected (or a legacy one that never had a zone) then resolves
+        // offline here, and the hint re-checks when it commits.
+        locationZoneResolutionGeneration += 1
         resolveStoredLocation(naming: false)
     }
 
