@@ -163,7 +163,10 @@ struct SettingsView: View {
                 if store.corruptPreferencesRecovery != nil {
                     WarningCard(
                         title: "MonitorFlux could not read your saved settings",
-                        message: "Defaults are active. You can export the original settings for recovery, or keep the defaults when you are ready.",
+                        message: "Defaults are active. You can export the original settings for recovery, or keep the defaults when you are ready."
+                            + (store.corruptPreferencesRecoveries.count > 1
+                               ? " \(store.corruptPreferencesRecoveries.count) unreadable copies are saved; each appears here in turn."
+                               : ""),
                         onClose: nil
                     ) {
                         HStack(spacing: 12) {

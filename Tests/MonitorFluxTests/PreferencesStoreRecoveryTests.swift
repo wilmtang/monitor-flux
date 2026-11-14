@@ -91,6 +91,109 @@ final class PreferencesStoreRecoveryTests: XCTestCase {
         XCTAssertNil(PreferencesStore.load(defaults: defaults).corruptRecovery)
     }
 
+    // MARK: - F-07 (audit 2026-10-23): every unresolved incident stays reachable by identity
+
+    private let prefix = "MonitorFlux.preferences.v1.corrupt."
+
+    private func corruptLoad(_ bytes: String, _ defaults: UserDefaults) throws -> PreferencesStore.CorruptRecovery {
+        defaults.set(Data(bytes.utf8), forKey: PreferencesStore.preferencesKey)
+        return try XCTUnwrap(PreferencesStore.load(defaults: defaults).corruptRecovery)
+    }
+
+    func testSupersededIncidentStaysReachableAndIsResolvedOnlyByItsOwnIdentity() throws {
+        let (defaults, suite) = isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = try corruptLoad("first invalid", defaults)
+        let second = try corruptLoad("second invalid", defaults)
+        PreferencesStore.save(.defaults, defaults: defaults) // the app's normal debounce save
+
+        // Relaunch: the newest is shown, the older stays listed with its exact bytes.
+        XCTAssertEqual(PreferencesStore.load(defaults: defaults).corruptRecovery, second)
+        XCTAssertEqual(PreferencesStore.pendingCorruptRecoveries(defaults: defaults), [first, second])
+
+        // Resolving the current incident must not resolve (or delete) the superseded one.
+        PreferencesStore.resolveCorruptRecovery(identifier: second.identifier, defaults: defaults)
+        XCTAssertNil(defaults.data(forKey: prefix + second.identifier))
+        XCTAssertEqual(defaults.data(forKey: prefix + first.identifier), Data("first invalid".utf8))
+        let relaunched = PreferencesStore.load(defaults: defaults)
+        XCTAssertEqual(relaunched.corruptRecovery, first, "the older incident is reachable again")
+        XCTAssertEqual(relaunched.corruptRecovery?.data, Data("first invalid".utf8), "byte-exact export source")
+
+        PreferencesStore.resolveCorruptRecovery(identifier: first.identifier, defaults: defaults)
+        XCTAssertNil(PreferencesStore.load(defaults: defaults).corruptRecovery)
+        XCTAssertEqual(PreferencesStore.pendingCorruptRecoveries(defaults: defaults), [])
+        XCTAssertNil(defaults.data(forKey: prefix + first.identifier))
+    }
+
+    func testResolvingAnOlderIncidentKeepsTheCurrentOne() throws {
+        let (defaults, suite) = isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = try corruptLoad("first invalid", defaults)
+        let second = try corruptLoad("second invalid", defaults)
+        PreferencesStore.resolveCorruptRecovery(identifier: first.identifier, defaults: defaults)
+        XCTAssertEqual(PreferencesStore.pendingCorruptRecoveries(defaults: defaults), [second])
+        XCTAssertEqual(PreferencesStore.load(defaults: defaults).corruptRecovery, second)
+    }
+
+    func testRepeatedBytesReuseTheirIncidentWithoutANewBlob() throws {
+        let (defaults, suite) = isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = try corruptLoad("first invalid", defaults)
+        XCTAssertEqual(try corruptLoad("first invalid", defaults), first)
+        let second = try corruptLoad("second invalid", defaults)
+        // The older bytes recur: same identity, now the newest, and still only two blobs.
+        XCTAssertEqual(try corruptLoad("first invalid", defaults), first)
+        XCTAssertEqual(PreferencesStore.pendingCorruptRecoveries(defaults: defaults), [second, first])
+        let blobs = defaults.dictionaryRepresentation().keys.filter {
+            $0.hasPrefix(prefix) && !$0.hasSuffix(".current") && !$0.hasSuffix(".pending")
+        }
+        XCTAssertEqual(blobs.count, 2)
+    }
+
+    func testOrphanedBlobsFromTheSinglePointerFormatAreAdopted() throws {
+        let (defaults, suite) = isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // What the old single-pointer build left after two incidents: the first blob orphaned,
+        // the pointer naming only the second. Plus a dangling pointer target must be ignored.
+        let orphan = Data([0x00, 0xFF, 0x01])
+        let current = Data("second invalid".utf8)
+        defaults.set(orphan, forKey: prefix + "aaa-orphan")
+        defaults.set(current, forKey: prefix + "bbb-current")
+        defaults.set("bbb-current", forKey: prefix + "current")
+        defaults.set(try PreferencesStore.exportData(.defaults), forKey: PreferencesStore.preferencesKey)
+
+        let load = PreferencesStore.load(defaults: defaults)
+        XCTAssertEqual(load.preferences, .defaults)
+        XCTAssertEqual(load.corruptRecovery, .init(identifier: "bbb-current", data: current))
+        XCTAssertEqual(PreferencesStore.pendingCorruptRecoveries(defaults: defaults), [
+            .init(identifier: "aaa-orphan", data: orphan),
+            .init(identifier: "bbb-current", data: current),
+        ])
+        // Resolving the pointer's incident leaves the adopted orphan reachable.
+        PreferencesStore.resolveCorruptRecovery(identifier: "bbb-current", defaults: defaults)
+        XCTAssertEqual(PreferencesStore.load(defaults: defaults).corruptRecovery,
+                       .init(identifier: "aaa-orphan", data: orphan))
+        XCTAssertEqual(defaults.string(forKey: prefix + "current"), "aaa-orphan",
+                       "the legacy pointer tracks the newest pending incident")
+    }
+
+    func testRecoveryImportResolvesOnlyTheShownIncident() throws {
+        let (defaults, suite) = isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = try corruptLoad("first invalid", defaults)
+        let second = try corruptLoad("second invalid", defaults)
+        XCTAssertThrowsError(try PreferencesStore.importData(
+            Data("still broken".utf8), resolvingCorruptRecovery: second.identifier, defaults: defaults
+        ))
+        XCTAssertEqual(PreferencesStore.pendingCorruptRecoveries(defaults: defaults), [first, second])
+
+        _ = try PreferencesStore.importData(
+            try PreferencesStore.exportData(.defaults), resolvingCorruptRecovery: second.identifier, defaults: defaults
+        )
+        PreferencesStore.save(.defaults, defaults: defaults)
+        XCTAssertEqual(PreferencesStore.load(defaults: defaults).corruptRecovery, first)
+    }
+
     private func isolatedDefaults() -> (UserDefaults, String) {
         let suite = "MonitorFluxTests.PreferencesStore.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

@@ -82,7 +82,10 @@ final class AppStore: ObservableObject {
     @Published private(set) var colorMessage = "Off"
     @Published private(set) var ddcMessage = "DDC idle"
     @Published private(set) var ddcWriteFailures: [DDCWriteKey: DDCWriteFailure] = [:]
-    @Published private(set) var corruptPreferencesRecovery: PreferencesStore.CorruptRecovery?
+    /// Unresolved unreadable-settings incidents, oldest first. Each keeps its exact bytes until
+    /// the user resolves *that* incident; the newest is the one shown (and exported/resolved).
+    @Published private(set) var corruptPreferencesRecoveries: [PreferencesStore.CorruptRecovery] = []
+    var corruptPreferencesRecovery: PreferencesStore.CorruptRecovery? { corruptPreferencesRecoveries.last }
     @Published private(set) var loginItemMessage = LoginItemService.statusLabel()
     /// True for a dev build that LaunchServices doesn't know as installed, so the login item
     /// can't register — drives the explanatory caption in General.
@@ -263,12 +266,13 @@ final class AppStore: ObservableObject {
         shortcutWarningDemo = environment["MONITORFLUX_SHORTCUT_WARNING_DEMO"]
         let preferencesLoad = PreferencesStore.load()
         preferences = preferencesLoad.preferences.normalized()
-        corruptPreferencesRecovery = preferencesLoad.corruptRecovery
+        corruptPreferencesRecoveries = preferencesLoad.corruptRecovery == nil
+            ? [] : PreferencesStore.pendingCorruptRecoveries()
         if environment["MONITORFLUX_CORRUPT_PREFERENCES_DEMO"] == "1" {
-            corruptPreferencesRecovery = PreferencesStore.CorruptRecovery(
+            corruptPreferencesRecoveries = [PreferencesStore.CorruptRecovery(
                 identifier: "safe-mode-demo",
                 data: Data("{ invalid safe-mode fixture".utf8)
-            )
+            )]
         }
         if environment["MONITORFLUX_LOCATION_RECOVERY_DEMO"] == "1" {
             preferences.scheduleSource = .solar
@@ -1405,7 +1409,12 @@ final class AppStore: ObservableObject {
             PreferencesStore.save(preferences)
             PreferencesStore.resolveCorruptRecovery(identifier: recovery.identifier)
         }
-        corruptPreferencesRecovery = nil
+        dropResolvedCorruptRecovery(recovery)
+    }
+
+    /// Only the resolved incident leaves; any older one becomes the shown incident.
+    private func dropResolvedCorruptRecovery(_ recovery: PreferencesStore.CorruptRecovery) {
+        corruptPreferencesRecoveries.removeAll { $0.identifier == recovery.identifier }
     }
 
     /// Returns false only when macOS rejected the imported login-item change; all other
@@ -1422,8 +1431,8 @@ final class AppStore: ObservableObject {
             )
         }
         applyReplacementPreferences(imported)
-        if recovery != nil {
-            corruptPreferencesRecovery = nil
+        if let recovery {
+            dropResolvedCorruptRecovery(recovery)
         }
         return preferences.startAtLogin == imported.startAtLogin
     }
