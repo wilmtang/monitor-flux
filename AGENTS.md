@@ -237,7 +237,8 @@ pkill -x MonitorFlux || true
   pane ▸ Advanced), the smaller sibling of `FluxCurveEditor`. Its "now" line is draggable and
   scrub-previews through `AppStore.previewHardwareSchedule` (the same preview with
   `adoptClockMode: false` hard-coded) so scrubbing the hardware timeline never flips Warmth into
-  Automatic. When a display's brightness or contrast schedule is on, the **popup** slider re-levels the *active phase* (via
+  Automatic. When a display's brightness or contrast schedule is on, the **popup** slider
+  re-levels the *active phase* (via
   `AppStore.setScheduledPhaseBrightness`/`setScheduledPhaseContrast`, reading through
   `scheduledBrightnessPosition`/`scheduledContrastValue`) and stays on schedule — the exact
   analogue of the popup warmth slider re-warming the live phase. Gated by `isBrightnessScheduled`/

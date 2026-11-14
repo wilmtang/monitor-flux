@@ -220,12 +220,12 @@ struct ColorScheduleView: View {
                     Spacer(minLength: 8)
                     timeStepper(.bedtime, title: "Bedtime", tint: .phaseBedtime)
                 }
-                // Stacked, the titles share the widest title's width so the times and chevrons
-                // line up in columns instead of stepping right with each longer title.
+                // Stacked, the rows share one title width and one time width so the times and
+                // chevrons line up in columns instead of stepping right with each longer title.
                 VStack(alignment: .leading, spacing: 8) {
-                    timeStepper(.daytime, title: "Wake", tint: .phaseDaytime, titleSlot: "Bedtime")
-                    timeStepper(.sunset, title: "Sunset", tint: .phaseSunset, titleSlot: "Bedtime")
-                    timeStepper(.bedtime, title: "Bedtime", tint: .phaseBedtime, titleSlot: "Bedtime")
+                    timeStepper(.daytime, title: "Wake", tint: .phaseDaytime, columnTitles: stepperTitles)
+                    timeStepper(.sunset, title: "Sunset", tint: .phaseSunset, columnTitles: stepperTitles)
+                    timeStepper(.bedtime, title: "Bedtime", tint: .phaseBedtime, columnTitles: stepperTitles)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -628,7 +628,7 @@ struct ColorScheduleView: View {
     /// derived, so their steppers disable, keeping their hue at reduced strength (the value is
     /// still worth reading; it just isn't yours to type).
     private func timeStepper(
-        _ phase: ColorPhase, title: String, tint: Color, titleSlot: String? = nil
+        _ phase: ColorPhase, title: String, tint: Color, columnTitles: [String]? = nil
     ) -> some View {
         let locked = followsSunset && phase != .daytime
         // Build the row by hand rather than with `Stepper`'s own label: a labelled Stepper
@@ -638,9 +638,12 @@ struct ColorScheduleView: View {
         let minute = displayedMinutes(for: phase)
         return HStack(spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                // `titleSlot` reserves another title's width (the stacked layout passes the
-                // widest), the same hidden-placeholder trick as the time column below.
-                Text(titleSlot ?? title)
+                // `columnTitles` (the stacked layout passes every row's title) reserves the
+                // widest of them, whichever that is — the same hidden-placeholder trick as the
+                // time column below.
+                ZStack(alignment: .leading) {
+                    ForEach(columnTitles ?? [title], id: \.self) { Text($0) }
+                }
                     .zoomFont(.callout)
                     .hidden()
                     .overlay(alignment: .leading) {
@@ -651,8 +654,14 @@ struct ColorScheduleView: View {
                     }
                 // Reserve the column at a two-digit-hour width so the chevrons don't jump
                 // when the hour shrinks (12:00 → 1:00). The hidden placeholder keeps the same
-                // AM/PM as the value; the real time left-aligns inside the fixed slot.
-                Text(MinuteFormatting.label(for: widestSizingMinute(for: minute)))
+                // AM/PM as the value; the real time left-aligns inside the fixed slot. Stacked,
+                // the slot covers both halves of the day so AM and PM rows end at the same x.
+                ZStack(alignment: .leading) {
+                    ForEach(
+                        columnTitles == nil ? [widestSizingMinute(for: minute)] : [600, 1320],
+                        id: \.self
+                    ) { Text(MinuteFormatting.label(for: $0)) }
+                }
                     .zoomFont(.title3)
                     .monospacedDigit()
                     .hidden()
@@ -683,6 +692,8 @@ struct ColorScheduleView: View {
     /// day: a two-digit hour (10:00) in the same AM/PM. With `.monospacedDigit()` every
     /// two-digit-hour time is the same width, so reserving this keeps the stepper chevrons put
     /// when the hour narrows to one digit. 12-hour and 24-hour locales both hold steady.
+    private let stepperTitles = ["Wake", "Sunset", "Bedtime"]
+
     private func widestSizingMinute(for minute: Int) -> Int {
         let normalized = ((minute % 1440) + 1440) % 1440
         return normalized < 720 ? 600 : 1320 // 10:00 AM · 10:00 PM
