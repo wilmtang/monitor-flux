@@ -296,7 +296,7 @@ Do not reopen accepted write-only DDC, serialless identity, slider endpoint, pop
 | ID | Priority | Disposition / current evidence | Fix status | Fix commit |
 | --- | --- | --- | --- | --- |
 | F-01 | P2 | Generic scheduler defect reproduced; app deadlock disproved by call order/probe | Open | — |
-| F-02 | P1 | Original stale-revision claim disproved; direct quiet-period bypass reproduced | Open, corrected scope | — |
+| F-02 | P1 | Original stale-revision claim disproved; direct quiet-period bypass reproduced. Fixed: explicit `refreshDisplays()` joins a pending debounced pass (`scheduledRefreshPending`) instead of running its own inventory/idle completion; termination is terminal. `TopologyQuietPeriodTests` (safe store, real-time deadlines) cover 400 ms and 1.5 s windows, overlapping callbacks, held DDC, preference reset, termination, and prompt refresh outside a window | Fixed in safe-store tests; barrier/DDC fence asserted, not recorded gamma/shade sinks (safe mode suppresses them); physical wake/hotplug unproven | pending |
 | F-03 | P1 | Failed deferred restore discarded by new session, fake-I/O reproduction | Open, corrected scope | — |
 | F-04 | P3 | Dormant helper's misleading success confirmed by source/call graph | Open, reduced scope | — |
 | F-05 | P1 | Retry gate/trigger gap confirmed; service failure retention tested | Open; store injection proof required | — |

@@ -188,6 +188,11 @@ final class AppStore: ObservableObject {
     /// While a screen wake is settling, display callbacks extend the wake quiet period instead
     /// of replacing it with the shorter hotplug debounce.
     private var wakeRefreshPending = false
+    /// True from `scheduleDisplayRefresh` until its debounced pass runs (or termination cancels
+    /// it). While set, an explicit `refreshDisplays()` joins the pending pass and its deadline.
+    private var scheduledRefreshPending = false
+    /// Set by `prepareForTermination`; no later refresh request may reopen the barrier.
+    private var preparedForTermination = false
     /// Per-display brightness offsets for "Follow built-in brightness" (follower's unified
     /// position minus the built-in's backlight level). Runtime-only and self-healing: a
     /// follower without an entry is adopted at its current level on the next follow pass,
@@ -475,6 +480,7 @@ final class AppStore: ObservableObject {
             }
         }
         displayRefreshGeneration += 1
+        scheduledRefreshPending = true
         let generation = displayRefreshGeneration
         let delay = wakeRefreshPending ? Duration.milliseconds(1_500) : .milliseconds(400)
         Task { @MainActor in
@@ -483,7 +489,8 @@ final class AppStore: ObservableObject {
                 return
             }
             self.wakeRefreshPending = false
-            self.refreshDisplays()
+            self.scheduledRefreshPending = false
+            self.runSettledInventoryPass()
         }
     }
 
@@ -713,7 +720,25 @@ final class AppStore: ObservableObject {
         ddcBackend.status
     }
 
+    /// Request a display refresh (Refresh button, preference replacement, launch). Outside a
+    /// pending quiet period this runs the inventory pass now. Inside one it joins the pending
+    /// pass instead: running here would let this pass's idle completion open the barrier before
+    /// the outstanding 400 ms / 1.5 s deadline, while the queued pass still runs again later.
     func refreshDisplays() {
+        guard !scheduledRefreshPending else {
+            beginTopologySettlement()
+            if schedulePreviewMinute != nil {
+                schedulePreviewMinute = nil
+            }
+            return
+        }
+        runSettledInventoryPass()
+    }
+
+    /// The one inventory pass that may own the newest refresh revision and, once DDC quiesces,
+    /// open the barrier. Only reached when no scheduled quiet period is outstanding.
+    private func runSettledInventoryPass() {
+        guard !preparedForTermination else { return }
         beginTopologySettlement()
         let refreshRevision = topologyRefreshRevision
         // A display change (or the Refresh button) ends any schedule preview, so the user isn't
@@ -2190,6 +2215,8 @@ final class AppStore: ObservableObject {
         cancelScheduledColorUpdate()
         followTimer?.invalidate()
         displayRefreshGeneration += 1
+        scheduledRefreshPending = false
+        preparedForTermination = true
         topologyRefreshRevision += 1
         topologyIsSettling = true
         ddcWriteScheduler.replaceValidConnections([])
