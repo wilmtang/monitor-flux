@@ -129,6 +129,18 @@ final class GammaTemperatureService {
         let droppedIDs = Set(baselines.keys).subtracting(enabledDisplayIDs)
         let restoreFailures = restoreDisplays(droppedIDs)
 
+        // Start a fresh session only at this boundary, before any target is processed, and only
+        // when some target actually needs a write. Inside the loop a reset would wipe tables of
+        // targets already handled (or cached) in this same pass.
+        if adjustmentsByDisplay.contains(where: { displayID, adjustment in
+            !(appliedAdjustments[displayID] == adjustment
+                && ownershipByDisplayID[displayID] == currentOwnershipByDisplayID[displayID])
+                && currentOwnershipByDisplayID[displayID] != nil
+        }) {
+            // An incomplete mirror inventory is not permission to reset every screen.
+            ensureSessionStarted()
+        }
+
         for displayID in adjustmentsByDisplay.keys.sorted() {
             guard let adjustment = adjustmentsByDisplay[displayID] else {
                 continue
@@ -144,8 +156,6 @@ final class GammaTemperatureService {
                     failed += 1
                     continue
                 }
-                // An incomplete mirror inventory is not permission to reset every screen.
-                ensureSessionStarted()
                 let baseline = try baselineTables(for: displayID, ownership: ownership)
                 let adjusted = scaledTables(from: baseline, adjustment: adjustment)
                 try setTables(adjusted, for: displayID)
@@ -198,6 +208,9 @@ final class GammaTemperatureService {
         restoreIfWritten()
     }
 
+    /// Terminal/explicit restore policy for parked mirror children: they have no writable route,
+    /// and this restore does not issue a global reset, so their obligations are released here.
+    /// Neutral `apply` instead keeps them parked until the child becomes writable again.
     func restoreIfWritten() {
         mirroredSnapshots.removeAll()
         guard didWriteAdjustment || !baselines.isEmpty else {
@@ -258,6 +271,12 @@ final class GammaTemperatureService {
     /// a previous run (a crash or force-quit skips `applicationWillTerminate`), so
     /// per-display baselines are captured from clean system tables rather than from
     /// an already-warmed table — which would compound warmth on every launch.
+    ///
+    /// A session ends only once every restoration obligation is met (`hasRestoreObligations`),
+    /// so a new session normally starts with none. Any baseline that does exist was captured
+    /// after this process's reset and stays valid; the global reset is not verified per display,
+    /// so it must never discard a pending (failed or parked) restore. Only the applied cache is
+    /// dropped, because the reset may have replaced those tables.
     private func ensureSessionStarted() {
         guard !didAttemptSessionReset else {
             return
@@ -265,9 +284,13 @@ final class GammaTemperatureService {
 
         didAttemptSessionReset = true
         io.resetColorSync()
-        baselines.removeAll()
         appliedAdjustments.removeAll()
-        mirroredSnapshots.removeAll()
+    }
+
+    /// Captured baselines still owed a restore: active or failed restores, plus mirror children
+    /// parked until they become writable again.
+    private var hasRestoreObligations: Bool {
+        !baselines.isEmpty || !mirroredSnapshots.isEmpty
     }
 
     /// Reconcile routing IDs against stable physical/profile owners. Call on every settled display
@@ -394,7 +417,9 @@ final class GammaTemperatureService {
             return 0
         }
         let failures = restoreDisplays(Set(baselines.keys))
-        if failures == 0 {
+        // A parked mirror child still owns a restore. Ending the session here would let the next
+        // write's session reset run as if nothing were owed.
+        if failures == 0, !hasRestoreObligations {
             didAttemptSessionReset = false
         }
         return failures

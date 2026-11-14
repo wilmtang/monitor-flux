@@ -463,6 +463,123 @@ final class GammaTemperatureServiceTests: XCTestCase {
         XCTAssertEqual(service.debugState.baselineCount, 0)
     }
 
+    // MARK: F-03 — a new session must not discard a failed or parked mirror restore
+
+    private struct MirrorPair {
+        var a: DisplayInfo, b: DisplayInfo, child: DisplayInfo
+        init(aID: CGDirectDisplayID, bID: CGDirectDisplayID) {
+            a = DisplayInfo(id: aID, name: "A", persistentID: "a", frameDescription: "test", isBuiltIn: false)
+            b = DisplayInfo(id: bID, name: "B", persistentID: "b", frameDescription: "test", isBuiltIn: false)
+            child = DisplayInfo(id: bID, name: "B", persistentID: "b", frameDescription: "test",
+                                isBuiltIn: false, mirrorMaster: aID)
+        }
+    }
+
+    private func mirroredPairFake(_ pair: MirrorPair) -> FakeGammaIO {
+        let fake = FakeGammaIO()
+        fake.tablesByID[pair.a.id] = nonlinearTables()
+        fake.tablesByID[pair.b.id] = alternateTables()
+        return fake
+    }
+
+    func testNewSessionKeepsFailedParkedRestoreUntilItSucceeds() throws {
+        for (aID, bID) in [(CGDirectDisplayID(8), CGDirectDisplayID(7)), (7, 8)] {
+            let pair = MirrorPair(aID: aID, bID: bID)
+            let fake = mirroredPairFake(pair)
+            let service = GammaTemperatureService(io: fake.io)
+            let warm = warmedPreferences(for: [pair.a, pair.b])
+            _ = service.apply(displays: [pair.a, pair.b], preferences: warm)
+            _ = service.apply(displays: [pair.a, pair.child], preferences: warm)
+            _ = service.apply(displays: [pair.a, pair.child], preferences: .defaultsWithWarmthOff)
+            XCTAssertTrue(service.debugState.didAttemptSessionReset, "a parked child still owes a restore")
+
+            fake.failingIDs = [pair.b.id]
+            let failed = service.apply(displays: [pair.a, pair.b], preferences: .defaultsWithWarmthOff)
+            XCTAssertTrue(failed.contains("restore failed"))
+
+            var masterOnly = warm
+            masterOnly.displayPreferences[pair.b.key]?.colorEnabled = false
+            _ = service.apply(displays: [pair.a, pair.b], preferences: masterOnly)
+            XCTAssertEqual(fake.resetCount, 1, "warming A must not start a new session over B's obligation")
+            XCTAssertEqual(service.debugState.baselineCount, 2, "B's failed restore is retained")
+
+            fake.failingIDs = []
+            fake.writeAttempts.removeAll()
+            XCTAssertEqual(service.apply(displays: [pair.a, pair.b], preferences: .defaultsWithWarmthOff), "Off")
+            XCTAssertEqual(Set(fake.writeAttempts.map(\.displayID)), [pair.a.id, pair.b.id])
+            XCTAssertEqual(fake.tablesByID[pair.b.id], alternateTables(), "B returns to its original baseline")
+            XCTAssertEqual(fake.tablesByID[pair.a.id], nonlinearTables())
+            XCTAssertEqual(service.debugState.baselineCount, 0)
+            XCTAssertFalse(service.debugState.didAttemptSessionReset, "all obligations met: session ends")
+
+            fake.writeAttempts.removeAll()
+            _ = service.apply(displays: [pair.a, pair.b], preferences: .defaultsWithWarmthOff)
+            XCTAssertTrue(fake.writeAttempts.isEmpty, "no repeated identical restore writes")
+            XCTAssertEqual(fake.resetCount, 1)
+        }
+    }
+
+    func testOffThenOnBeforeUnmirrorKeepsParkedBaselineWithoutSecondReset() throws {
+        for (aID, bID) in [(CGDirectDisplayID(8), CGDirectDisplayID(7)), (7, 8)] {
+            let pair = MirrorPair(aID: aID, bID: bID)
+            let fake = mirroredPairFake(pair)
+            let service = GammaTemperatureService(io: fake.io)
+            let warm = warmedPreferences(for: [pair.a, pair.b])
+            _ = service.apply(displays: [pair.a, pair.b], preferences: warm)
+            let originalB = try XCTUnwrap(fake.writeAttempts.last(where: { $0.displayID == pair.b.id })?.tables)
+            _ = service.apply(displays: [pair.a, pair.child], preferences: warm)
+            _ = service.apply(displays: [pair.a, pair.child], preferences: .defaultsWithWarmthOff)
+
+            _ = service.apply(displays: [pair.a, pair.child], preferences: warm)
+            XCTAssertEqual(fake.resetCount, 1, "re-enabling while B is parked must not reset again")
+
+            fake.readAttempts.removeAll()
+            fake.writeAttempts.removeAll()
+            _ = service.apply(displays: [pair.a, pair.b], preferences: warm)
+            XCTAssertFalse(fake.readAttempts.contains(pair.b.id), "B's parked original baseline is reused")
+            XCTAssertEqual(fake.writeAttempts.map(\.displayID), [pair.b.id])
+            XCTAssertEqual(fake.writeAttempts.last?.tables, originalB, "no compounding from a recaptured table")
+        }
+    }
+
+    func testPendingParkedRestoreIsFencedByProfileReplacement() {
+        let pair = MirrorPair(aID: 8, bID: 7)
+        let fake = mirroredPairFake(pair)
+        let service = GammaTemperatureService(io: fake.io)
+        let warm = warmedPreferences(for: [pair.a, pair.b])
+        _ = service.apply(displays: [pair.a, pair.b], preferences: warm)
+        _ = service.apply(displays: [pair.a, pair.child], preferences: warm)
+        _ = service.apply(displays: [pair.a, pair.child], preferences: .defaultsWithWarmthOff)
+        fake.failingIDs = [pair.b.id]
+        _ = service.apply(displays: [pair.a, pair.b], preferences: .defaultsWithWarmthOff)
+
+        fake.failingIDs = []
+        fake.profileIdentifiers[pair.b.id] = "new-profile"
+        fake.writeAttempts.removeAll()
+        // A profile change arrives as a display reconfiguration; the settled refresh rebinds.
+        service.reconcileDisplayOwnership(displays: [pair.a, pair.b])
+        XCTAssertEqual(service.apply(displays: [pair.a, pair.b], preferences: .defaultsWithWarmthOff), "Off")
+        XCTAssertTrue(fake.writeAttempts.isEmpty, "the old profile's baseline is never written")
+        XCTAssertEqual(service.debugState.baselineCount, 0)
+        XCTAssertEqual(fake.resetCount, 1)
+    }
+
+    func testExplicitRestoreReleasesParkedChildWithoutExtraReset() {
+        let pair = MirrorPair(aID: 8, bID: 7)
+        let fake = mirroredPairFake(pair)
+        let service = GammaTemperatureService(io: fake.io)
+        let warm = warmedPreferences(for: [pair.a, pair.b])
+        _ = service.apply(displays: [pair.a, pair.b], preferences: warm)
+        _ = service.apply(displays: [pair.a, pair.child], preferences: warm)
+        fake.writeAttempts.removeAll()
+
+        service.restoreIfWritten(displays: [pair.a, pair.child])
+
+        XCTAssertEqual(fake.writeAttempts.map(\.displayID), [pair.a.id], "a mirror child is never written")
+        XCTAssertEqual(fake.resetCount, 1, "explicit restore never issues a second global reset")
+        XCTAssertFalse(service.debugState.didAttemptSessionReset)
+    }
+
     private func warmedPreferences(for displays: [DisplayInfo]? = nil) -> AppPreferences {
         var preferences = AppPreferences.defaults
         preferences.colorMode = .manual
@@ -507,6 +624,7 @@ private final class FakeGammaIO {
     var readResults: [Result<GammaTables, Error>] = []
     var tablesByID: [CGDirectDisplayID: GammaTables] = [:]
     var failNextWrites = 0
+    var failingIDs: Set<CGDirectDisplayID> = []
     var writeAttempts: [WriteAttempt] = []
     var profileIdentifiers: [CGDirectDisplayID: String] = [:]
 
@@ -528,6 +646,9 @@ private final class FakeGammaIO {
             writeAttempts.append(WriteAttempt(displayID: displayID, tables: tables))
             if failNextWrites > 0 {
                 failNextWrites -= 1
+                throw FakeError.write
+            }
+            if failingIDs.contains(displayID) {
                 throw FakeError.write
             }
             tablesByID[displayID] = tables
