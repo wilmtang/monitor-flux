@@ -19,18 +19,33 @@ struct DiagnosticsView: View {
     private var report: DiagnosticsReport { DiagnosticsReport(store: store) }
 
     var body: some View {
-        Form {
-            appSection
-            colorSection
-            ddcSection
-            ForEach(store.orderedDisplays) { display in
-                displaySection(display)
+        ScrollViewReader { proxy in
+            Form {
+                appSection
+                colorSection.id("color")
+                ddcSection.id("ddc")
+                ForEach(store.orderedDisplays) { display in
+                    displaySection(display)
+                }
+                actionsSection
+                resetSection
             }
-            actionsSection
-            resetSection
+            .formStyle(.grouped)
+            .navigationTitle("Diagnostics")
+            .onAppear { scrollToLaunchTarget(using: proxy) }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Diagnostics")
+    }
+
+    /// Screenshot-only framing (`MONITORFLUX_SCROLL_TO=color|ddc`) for below-the-fold rows.
+    private func scrollToLaunchTarget(using proxy: ScrollViewProxy) {
+        guard let anchor = ProcessInfo.processInfo.environment["MONITORFLUX_SCROLL_TO"],
+              ["color", "ddc"].contains(anchor)
+        else { return }
+        for delay in [0.4, 0.9] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                proxy.scrollTo(anchor, anchor: .top)
+            }
+        }
     }
 
     // MARK: - Sections
