@@ -623,6 +623,9 @@ struct ColorScheduleView: View {
         }
     }
 
+    /// Every time-row title, so the stacked layout can reserve the widest one's width.
+    private let stepperTitles = ["Wake", "Sunset", "Bedtime"]
+
     /// One of the three time rows under the chart (Wake / Sunset / Bedtime), stepping in 15-min
     /// increments. While following the sun only Wake stays editable — sunset and bedtime are
     /// derived, so their steppers disable, keeping their hue at reduced strength (the value is
@@ -692,8 +695,6 @@ struct ColorScheduleView: View {
     /// day: a two-digit hour (10:00) in the same AM/PM. With `.monospacedDigit()` every
     /// two-digit-hour time is the same width, so reserving this keeps the stepper chevrons put
     /// when the hour narrows to one digit. 12-hour and 24-hour locales both hold steady.
-    private let stepperTitles = ["Wake", "Sunset", "Bedtime"]
-
     private func widestSizingMinute(for minute: Int) -> Int {
         let normalized = ((minute % 1440) + 1440) % 1440
         return normalized < 720 ? 600 : 1320 // 10:00 AM · 10:00 PM
