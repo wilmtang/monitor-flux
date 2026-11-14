@@ -65,30 +65,52 @@ struct ColorScheduleView: View {
         .onDisappear { store.clearSchedulePreview() }
     }
 
+    private var heroIcon: some View {
+        Image(systemName: statusIcon.symbol)
+            .zoomFont(size: 30)
+            .foregroundStyle(statusIcon.color)
+            .frame(width: 44, height: 44)
+            .contentTransition(.symbolEffect(.replace))
+    }
+
+    private var heroHeadline: some View {
+        Text(statusHeadline)
+            .zoomFont(.title2)
+            .fontWeight(.medium)
+    }
+
+    private var heroModePicker: some View {
+        Picker("Mode", selection: preferenceBinding(\.colorMode)) {
+            ForEach(ColorMode.allCases) { mode in
+                Text(mode.label).tag(mode)
+            }
+        }
+        .labelsHidden()
+        .fixedSize()
+    }
+
     private var hero: some View {
         VStack(alignment: .leading, spacing: 22) {
-            HStack(spacing: 16) {
-                Image(systemName: statusIcon.symbol)
-                    .zoomFont(size: 30)
-                    .foregroundStyle(statusIcon.color)
-                    .frame(width: 44, height: 44)
-                    .contentTransition(.symbolEffect(.replace))
-
-                Text(statusHeadline)
-                    .zoomFont(.title2)
-                    .fontWeight(.medium)
-
-                InfoButton(title: "What is warmth?", message: HelpText.gamma)
-
-                Spacer()
-
-                Picker("Mode", selection: preferenceBinding(\.colorMode)) {
-                    ForEach(ColorMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
+            // One row while the headline fits on a single line. At large window zoom the detail
+            // column is too narrow for that, and squeezing the headline wraps it a letter at a
+            // time, so the mode picker drops to its own line and the headline wraps by word.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    heroIcon
+                    heroHeadline.fixedSize()
+                    InfoButton(title: "What is warmth?", message: HelpText.gamma)
+                    Spacer()
+                    heroModePicker
                 }
-                .labelsHidden()
-                .fixedSize()
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 16) {
+                        heroIcon
+                        heroHeadline.fixedSize(horizontal: false, vertical: true)
+                        InfoButton(title: "What is warmth?", message: HelpText.gamma)
+                    }
+                    heroModePicker
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
 
             // The hero is Warmth-only now: Off shows nothing to set, Fixed shows one slider,
@@ -129,7 +151,7 @@ struct ColorScheduleView: View {
                             }
                         }
                         .pickerStyle(.segmented)
-                        .frame(width: 380)
+                        .frame(maxWidth: 380)
 
                         Text("Pick a phase, then drag the slider above to set its warmth.")
                             .zoomFont(.caption)
@@ -181,12 +203,24 @@ struct ColorScheduleView: View {
     /// hiding it would strand a scheduled brightness on times the user can no longer see.
     private var scheduleSection: some View {
         Section("Day & night schedule") {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                timeStepper(.daytime, title: "Wake", tint: .phaseDaytime)
-                Spacer(minLength: 8)
-                timeStepper(.sunset, title: "Sunset", tint: .phaseSunset)
-                Spacer(minLength: 8)
-                timeStepper(.bedtime, title: "Bedtime", tint: .phaseBedtime)
+            // The three fixed-size steppers share one row while they fit. At large window zoom
+            // their combined width exceeds the detail column, and a row that can't shrink pushes
+            // the whole split view wider than the window (clipping the sidebar and the cards),
+            // so fall back to one stepper per line.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    timeStepper(.daytime, title: "Wake", tint: .phaseDaytime)
+                    Spacer(minLength: 8)
+                    timeStepper(.sunset, title: "Sunset", tint: .phaseSunset)
+                    Spacer(minLength: 8)
+                    timeStepper(.bedtime, title: "Bedtime", tint: .phaseBedtime)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    timeStepper(.daytime, title: "Wake", tint: .phaseDaytime)
+                    timeStepper(.sunset, title: "Sunset", tint: .phaseSunset)
+                    timeStepper(.bedtime, title: "Bedtime", tint: .phaseBedtime)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Picker("Schedule from", selection: scheduleSourceBinding) {
