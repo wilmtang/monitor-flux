@@ -41,6 +41,8 @@ struct FluxCurveEditor: View {
     /// Called with the dragged minute-of-day as the user scrubs the time marker. Dragging works in
     /// any mode — the store switches to the clock schedule when it fires.
     var onPreview: (Int) -> Void = { _ in }
+    /// Ends the scrub preview — the marker's Escape key and VoiceOver Reset action.
+    var onResetPreview: () -> Void = {}
     /// Called with a handle's phase and its dragged minute-of-day (already clamped into cyclic
     /// order) while times are unlocked. The owner commits it to the store.
     var onTimeEdit: (ColorPhase, Int) -> Void = { _, _ in }
@@ -74,7 +76,12 @@ struct FluxCurveEditor: View {
                     wakeTick(at: wakeTickMinute, in: size)
                 }
 
-                timeMarkers(in: size)
+                SchedulePreviewMarkers(
+                    size: size,
+                    previewMinute: previewMinute,
+                    onPreview: onPreview,
+                    onReset: onResetPreview
+                )
 
                 handle(.day, in: size)
                 handle(.sunset, in: size)
@@ -83,69 +90,10 @@ struct FluxCurveEditor: View {
             .contentShape(Rectangle())
         }
         .frame(height: 150)
+        // A named group, so the label names the chart without replacing the marker's and the
+        // handles' own labels.
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Color schedule curve")
-    }
-
-    /// The time markers on the curve: the live "now" line, and — while a preview is being
-    /// scrubbed — a faint reference at the real current time plus a prominent, draggable marker at
-    /// the previewed time. Driven by `TimelineView(.everyMinute)`, so it redraws at most once a
-    /// minute (and only while on screen) — the laziest cadence that keeps the position correct,
-    /// since the schedule's resolution is one minute. Sits above the curve, below the handles.
-    private func timeMarkers(in size: CGSize) -> some View {
-        TimelineView(.everyMinute) { context in
-            let nowMinute = Self.minuteOfDay(from: context.date)
-            let activeMinute = previewMinute ?? nowMinute
-            ZStack {
-                // A faint marker at the real "now" while the preview is held at another time, so
-                // the user keeps a sense of the actual clock.
-                if previewMinute != nil {
-                    marker(at: nowMinute, in: size, prominent: false, draggable: false)
-                }
-                // The active marker — the live now, or the scrubbed preview. Always draggable;
-                // dragging previews the screen's warmth at that time (and adopts clock mode).
-                marker(at: activeMinute, in: size, prominent: true, draggable: true)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func marker(at minute: Int, in size: CGSize, prominent: Bool, draggable: Bool) -> some View {
-        let x = CGFloat(minute) / 1440.0 * size.width
-        let visual = ZStack {
-            Capsule()
-                .fill(.white.opacity(prominent ? 0.9 : 0.3))
-                .frame(width: prominent ? 2 : 1.5, height: size.height)
-                .shadow(color: .white.opacity(prominent ? 0.4 : 0), radius: 3)
-            Circle()
-                .fill(.white.opacity(prominent ? 1 : 0.45))
-                .frame(width: 7, height: 7)
-                .shadow(color: .black.opacity(0.35), radius: 1, y: 0.5)
-                .offset(y: -size.height / 2)
-        }
-
-        if draggable {
-            // A wide invisible grab strip around the thin line so it's easy to catch. `.position`
-            // reports the drag location in the editor's space (not the moving strip's), so the
-            // marker tracks the cursor without feeding back on itself.
-            visual
-                .frame(width: 26, height: size.height)
-                .contentShape(Rectangle())
-                .position(x: x, y: size.height / 2)
-                .gesture(
-                    DragGesture(minimumDistance: 2)
-                        .onChanged { value in
-                            guard size.width > 0 else { return }
-                            let dragged = Int((value.location.x / size.width * 1440).rounded())
-                                .clamped(to: ControlRanges.minuteOfDay)
-                            onPreview(dragged)
-                        }
-                )
-        } else {
-            visual
-                .frame(width: 7, height: size.height)
-                .position(x: x, y: size.height / 2)
-                .allowsHitTesting(false)
-        }
     }
 
     /// The wake marker for locked-times days: quieter than the now line, tinted like the Wake
@@ -158,11 +106,6 @@ struct FluxCurveEditor: View {
             .position(x: x, y: size.height / 2)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-    }
-
-    private static func minuteOfDay(from date: Date) -> Int {
-        let components = Calendar.current.dateComponents([.hour, .minute], from: date)
-        return (components.hour ?? 0) * 60 + (components.minute ?? 0)
     }
 
     private func drawGrid(in context: inout GraphicsContext, size: CGSize) {

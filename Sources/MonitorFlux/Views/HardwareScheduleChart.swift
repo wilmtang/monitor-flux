@@ -29,6 +29,8 @@ struct HardwareScheduleChart: View {
     /// Called with the dragged minute-of-day as the user scrubs the time marker, so the screen
     /// previews how it will look then. `{ _ in }` leaves the marker static (no preview wired).
     var onPreview: (Int) -> Void = { _ in }
+    /// Ends the scrub preview — the marker's Escape key and VoiceOver Reset action.
+    var onResetPreview: () -> Void = {}
 
     private let range = ControlRanges.hardwarePercent
     /// Vertical breathing room (handle radius + stroke) so a handle at 0%/100% stays fully inside
@@ -45,7 +47,12 @@ struct HardwareScheduleChart: View {
                     drawCurve(in: &context, size: canvasSize)
                 }
 
-                timeMarkers(in: size)
+                SchedulePreviewMarkers(
+                    size: size,
+                    previewMinute: previewMinute,
+                    onPreview: onPreview,
+                    onReset: onResetPreview
+                )
 
                 handle(.daytime, in: size)
                 handle(.sunset, in: size)
@@ -54,74 +61,10 @@ struct HardwareScheduleChart: View {
             .contentShape(Rectangle())
         }
         .frame(height: 96)
+        // A named group, so the label names the chart without replacing the marker's and the
+        // handles' own labels.
+        .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityName)
-    }
-
-    /// The live "now" line, and — while a preview is scrubbed — a faint reference at the real
-    /// current time plus a prominent, draggable marker at the previewed minute. Identical
-    /// treatment to the warmth curve's `timeMarkers`, so dragging either scrubs the same shared
-    /// preview and the hardware charts read as one family with the main scheduler. Driven by
-    /// `TimelineView(.everyMinute)`, the laziest cadence that keeps the position at the schedule's
-    /// one-minute resolution.
-    private func timeMarkers(in size: CGSize) -> some View {
-        TimelineView(.everyMinute) { context in
-            let nowMinute = Self.minuteOfDay(from: context.date)
-            ZStack {
-                // A faint marker at the real "now" while the preview is held elsewhere, so the
-                // user keeps a sense of the actual clock.
-                if previewMinute != nil {
-                    marker(at: nowMinute, in: size, prominent: false, draggable: false)
-                }
-                // The active marker — the live now, or the scrubbed preview. Always draggable;
-                // dragging previews the screen's brightness/contrast (and warmth) at that time.
-                marker(at: previewMinute ?? nowMinute, in: size, prominent: true, draggable: true)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func marker(at minute: Int, in size: CGSize, prominent: Bool, draggable: Bool) -> some View {
-        let x = CGFloat(minute) / 1440.0 * size.width
-        let visual = ZStack {
-            Capsule()
-                .fill(.white.opacity(prominent ? 0.9 : 0.3))
-                .frame(width: prominent ? 2 : 1.5, height: size.height)
-                .shadow(color: .white.opacity(prominent ? 0.4 : 0), radius: 3)
-            Circle()
-                .fill(.white.opacity(prominent ? 1 : 0.45))
-                .frame(width: 7, height: 7)
-                .shadow(color: .black.opacity(0.35), radius: 1, y: 0.5)
-                .offset(y: -size.height / 2)
-        }
-
-        if draggable {
-            // A wide invisible grab strip around the thin line so it's easy to catch. `.position`
-            // reports the drag in the chart's space (not the moving strip's), so the marker tracks
-            // the cursor without feeding back on itself.
-            visual
-                .frame(width: 26, height: size.height)
-                .contentShape(Rectangle())
-                .position(x: x, y: size.height / 2)
-                .gesture(
-                    DragGesture(minimumDistance: 2)
-                        .onChanged { value in
-                            guard size.width > 0 else { return }
-                            let dragged = Int((value.location.x / size.width * 1440).rounded())
-                                .clamped(to: ControlRanges.minuteOfDay)
-                            onPreview(dragged)
-                        }
-                )
-        } else {
-            visual
-                .frame(width: 7, height: size.height)
-                .position(x: x, y: size.height / 2)
-                .allowsHitTesting(false)
-        }
-    }
-
-    private static func minuteOfDay(from date: Date) -> Int {
-        let components = Calendar.current.dateComponents([.hour, .minute], from: date)
-        return (components.hour ?? 0) * 60 + (components.minute ?? 0)
     }
 
     private func drawGrid(in context: inout GraphicsContext, size: CGSize) {

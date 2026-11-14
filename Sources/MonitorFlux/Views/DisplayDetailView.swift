@@ -685,7 +685,8 @@ struct DisplayDetailView: View {
             previewMinute: store.schedulePreviewMinute,
             // Scrub the shared preview without adopting Warmth's clock mode — dragging a
             // brightness/contrast timeline previews the screen but must not flip Warmth on.
-            onPreview: { store.previewScheduleColor(atMinute: $0, adoptClockMode: false) }
+            onPreview: { store.previewScheduleColor(atMinute: $0, adoptClockMode: false) },
+            onResetPreview: { store.clearSchedulePreview() }
         )
         .background(
             // Semantic fill so the card reads in both appearances — flat white was

@@ -151,6 +151,7 @@ struct ColorScheduleView: View {
                         wakeTickMinute: wakeTickMinute,
                         previewMinute: store.schedulePreviewMinute,
                         onPreview: { store.previewScheduleColor(atMinute: $0) },
+                        onResetPreview: { store.clearSchedulePreview() },
                         onTimeEdit: { phase, minute in commitTimeEdit(phase, rawMinute: minute) },
                         onSelectPhase: { selectPhase($0, origin: .curveHandle) }
                     )
@@ -366,6 +367,7 @@ struct ColorScheduleView: View {
                         .monospacedDigit()
                     Button("Reset") { store.clearSchedulePreview() }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(SchedulePreviewStep.resetActionName)
                         .zoomFont(.caption, weight: .semibold)
                         .foregroundStyle(.blue)
                 }

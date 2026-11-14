@@ -134,8 +134,12 @@ Advanced section) is the smaller sibling of the warmth curve, and shares its two
 the three read as one system:
 
 - **Draggable "now" line → scrub-preview.** Each hardware chart's white marker drags exactly like
-  the warmth curve's (same `marker` treatment: faint reference at real now, prominent draggable
-  marker at the scrubbed minute). Dragging calls the shared `AppStore.previewScheduleColor`, which
+  the warmth curve's (both use `SchedulePreviewMarkers`: faint, accessibility-hidden reference at
+  real now, prominent draggable marker at the scrubbed minute). Without a pointer the marker is an
+  adjustable "Preview time": with keyboard focus (keyboard navigation on, like a native slider) the
+  arrow keys step it a quarter hour on the grid, wrapping at midnight (`SchedulePreviewStep`), and
+  Escape resets; VoiceOver gets increment/decrement and a "Reset preview" action. The caller's
+  `onPreview` keeps its clock-mode policy for every input path. Dragging calls the shared `AppStore.previewScheduleColor`, which
   already drives *both* warmth (gamma) and every display's scheduled brightness/contrast to the
   scrubbed time — so the whole screen previews together, and every chart's marker moves in lockstep
   (they read the one `schedulePreviewMinute`). The hardware charts pass `adoptClockMode: false`:
