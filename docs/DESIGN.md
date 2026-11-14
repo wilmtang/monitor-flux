@@ -224,9 +224,11 @@ coordinates when no name is known — `AppPreferences.locationDisplayLabel`) wit
 editing turns it into a single search field with up to 5 inline suggestion rows (no floating
 popover — the settings window has enough hosting gotchas). One field parses three shapes:
 **city-name prefix**, **5-digit US ZIP**, and **raw `lat, lon`** — the coordinate form is the
-escape hatch that let the two raw fields go away. Up/Down move a highlight through the rows (a new
-result list highlights its top row, `SuggestionHighlight`), Return accepts the highlighted one, Esc
-cancels.
+escape hatch that let the two raw fields go away. A new result list highlights its top row
+(`SuggestionHighlight`), Return accepts the highlighted row, Esc cancels. Up/Down are wired to move
+the highlight while rows exist and no input method is composing (an IME keeps the arrows for its
+candidates); that the field delivers them to SwiftUI's `onKeyPress` ahead of its field editor is
+not yet verified with real key input.
 Search state is view-local `@State`; only the final pick writes preferences (`AppStore.applyPlace`,
 one `updateGlobalPreferences` setting `latitude`/`longitude`/`locationName` together).
 

@@ -9,6 +9,12 @@ import Foundation
 /// top match, as before — and an empty list highlights nothing. Arrows stop at the ends rather
 /// than wrapping, like a menu.
 enum SuggestionHighlight {
+    /// Whether the search field should take Up/Down for the highlight: only with rows to move
+    /// through, and never during input-method composition, whose candidate list owns the arrows.
+    static func claimsArrowKeys(rowsExist: Bool, hasMarkedText: Bool) -> Bool {
+        rowsExist && !hasMarkedText
+    }
+
     /// The highlight for a new result list of `count` rows.
     static func reset(count: Int) -> Int? {
         count > 0 ? 0 : nil

@@ -2,14 +2,17 @@
 // Copyright (C) 2026 wilmtang. Part of MonitorFlux, free software under the GNU
 // Affero General Public License v3.0 or later. See LICENSE. No warranty.
 
+import AppKit
 import SwiftUI
 
 /// The Follow-sunset "Location" row. Resolved state: the place name — or the raw coordinates
 /// when no name is known — plus a Change button. Editing state: one search field over the
 /// offline place index with up to five inline suggestion rows; the field understands a city
 /// prefix ("seatt"), a 5-digit US ZIP, or raw coordinates ("47.61, -122.33"), which is what
-/// replaced the two bare latitude/longitude fields. Up/Down move the highlighted suggestion (the
-/// top one to start), Return accepts it, Esc cancels.
+/// replaced the two bare latitude/longitude fields. Return accepts the highlighted suggestion (the
+/// top one to start), Esc cancels. Up/Down are meant to move the highlight while rows exist and no
+/// input method is composing; that the field delivers them to `onKeyPress` ahead of its field
+/// editor is not yet verified with real key input.
 ///
 /// Search state (query, suggestions) is view-local; the store is touched exactly once, when a
 /// result is picked (`applyPlace`) — never per keystroke.
@@ -57,10 +60,14 @@ struct LocationField: View {
                     .textFieldStyle(.roundedBorder)
                     .focused($fieldFocused)
                     .onSubmit(acceptHighlightedSuggestion)
-                    // Only while there are rows to move through; otherwise the keys keep their
-                    // ordinary text-field meaning.
+                    // Only while there are rows to move through and no input-method composition
+                    // is in progress (an IME uses the arrows for its candidate list); otherwise
+                    // the keys keep their ordinary text-field meaning.
                     .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                        guard !suggestions.isEmpty else { return .ignored }
+                        guard SuggestionHighlight.claimsArrowKeys(
+                            rowsExist: !suggestions.isEmpty,
+                            hasMarkedText: Self.fieldEditorHasMarkedText()
+                        ) else { return .ignored }
                         highlighted = SuggestionHighlight.moved(
                             highlighted,
                             by: press.key == .upArrow ? -1 : 1,
@@ -94,6 +101,8 @@ struct LocationField: View {
                         RoundedRectangle(cornerRadius: 5)
                             .fill(Color.accentColor.opacity(isHighlighted ? 0.15 : 0))
                     )
+                    // Bleed the fill past the text so the text stays on the form's leading edge.
+                    .padding(.horizontal, -6)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -142,6 +151,11 @@ struct LocationField: View {
         query = ""
         suggestions = []
         highlighted = nil
+    }
+
+    /// Whether the focused field editor is mid-composition (marked text from an input method).
+    private static func fieldEditorHasMarkedText() -> Bool {
+        (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true
     }
 
     private func refreshSuggestions() {

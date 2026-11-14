@@ -13,6 +13,14 @@ final class SuggestionHighlightTests: XCTestCase {
         XCTAssertNil(SuggestionHighlight.reset(count: 0))
     }
 
+    func testArrowsAreClaimedOnlyWithRowsAndNoComposition() {
+        XCTAssertTrue(SuggestionHighlight.claimsArrowKeys(rowsExist: true, hasMarkedText: false))
+        XCTAssertFalse(SuggestionHighlight.claimsArrowKeys(rowsExist: true, hasMarkedText: true),
+                       "an IME's candidate list keeps the arrows")
+        XCTAssertFalse(SuggestionHighlight.claimsArrowKeys(rowsExist: false, hasMarkedText: false))
+        XCTAssertFalse(SuggestionHighlight.claimsArrowKeys(rowsExist: false, hasMarkedText: true))
+    }
+
     func testArrowsMoveAndStopAtTheEnds() {
         XCTAssertEqual(SuggestionHighlight.moved(0, by: 1, count: 3), 1)
         XCTAssertEqual(SuggestionHighlight.moved(1, by: 1, count: 3), 2)
