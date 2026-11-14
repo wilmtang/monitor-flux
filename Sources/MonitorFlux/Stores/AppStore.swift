@@ -114,7 +114,7 @@ final class AppStore: ObservableObject {
     /// Custom-shortcut actions whose combo another app already owns, so they couldn't be
     /// registered. Surfaced as a warning next to the recorder.
     @Published private(set) var hotkeyConflicts: Set<HotKeyAction> = []
-    @Published private(set) var hotkeyConflictMessages: [HotKeyAction: String] = [:]
+    @Published private(set) var hotkeyConflictNotices: [HotKeyAction: HotkeyConflictPresentation.Notice] = [:]
     /// True when any action has a `.media(...)` binding but `keyboardControlEnabled` is off.
     var hasInactiveMediaBindings: Bool {
         !preferences.keyboardControlEnabled
@@ -2044,7 +2044,7 @@ final class AppStore: ObservableObject {
         }
         let internalConflicts = Set(maps.internalConflictPartners.keys)
         hotkeyConflicts = externalConflicts.union(internalConflicts).union(maps.invalidActions)
-        hotkeyConflictMessages = HotkeyConflictPresentation.messages(
+        hotkeyConflictNotices = HotkeyConflictPresentation.notices(
             external: externalConflicts,
             internalPartners: maps.internalConflictPartners,
             invalid: maps.invalidActions

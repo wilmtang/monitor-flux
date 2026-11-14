@@ -8,6 +8,15 @@ struct KeyboardSettingsView: View {
     @EnvironmentObject private var store: AppStore
 
     var body: some View {
+        // Screenshot hook (same contract as the other panes): `MONITORFLUX_SCROLL_TO=shortcuts`
+        // brings the recorder rows into view on launch. Inert without the env var.
+        ScrollViewReader { proxy in
+            form
+                .onAppear { scrollToLaunchTarget(using: proxy) }
+        }
+    }
+
+    private var form: some View {
         Form {
             // No header on the first section: the pane is already titled "Keyboard" in the
             // window's title bar, and repeating it directly underneath reads as a stutter.
@@ -60,10 +69,11 @@ struct KeyboardSettingsView: View {
                     }) { action in
                         ShortcutRecorder(
                             label: action.label,
+                            accessibilityName: ShortcutRowAccessibility.actionName(action),
                             icon: action.icon,
                             suggestedShortcut: action.suggestedKeyboardShortcut,
                             mediaShortcut: action.mediaShortcut,
-                            conflictMessage: store.hotkeyConflictMessages[action],
+                            conflict: store.hotkeyConflictNotices[action],
                             shortcut: Binding {
                                 store.hotkey(for: action)
                             } set: { newValue in
@@ -85,10 +95,22 @@ struct KeyboardSettingsView: View {
                 } header: {
                     Text(index == 0 ? "Custom Shortcuts · \(group.label)" : group.label)
                 }
+                .id(index == 0 ? "shortcuts" : "shortcuts-\(index)")
             }
         }
         .formStyle(.grouped)
         .navigationTitle("Keyboard")
+    }
+
+    /// Two nudges, since a scrollTo before the grouped Form materializes its rows is a no-op.
+    private func scrollToLaunchTarget(using proxy: ScrollViewProxy) {
+        guard let anchor = ProcessInfo.processInfo.environment["MONITORFLUX_SCROLL_TO"],
+              !anchor.isEmpty else { return }
+        for delay in [0.4, 0.9] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                proxy.scrollTo(anchor, anchor: .top)
+            }
+        }
     }
 
     private var accessibilityWarning: some View {

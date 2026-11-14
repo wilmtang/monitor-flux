@@ -22,10 +22,13 @@ import SwiftUI
 struct ShortcutRecorder: View {
     @EnvironmentObject private var store: AppStore
     let label: String
+    /// The action's name for its controls' accessibility labels; defaults to `label`.
+    var accessibilityName: String?
     var icon: String?
     var suggestedShortcut: GlobalShortcut?
     var mediaShortcut: MediaKeyShortcut?
-    var conflictMessage: String?
+    /// This action's conflict, shown as a `WarningCard` under the row (not only on hover).
+    var conflict: HotkeyConflictPresentation.Notice?
     @Binding var shortcut: ShortcutBinding?
 
     @State private var isRecording = false
@@ -33,19 +36,29 @@ struct ShortcutRecorder: View {
     @State private var recordingToken: ShortcutRecordingSession.Token?
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            row
+            // Scoped to this action and visible without hover. Hidden while recording, when
+            // the shortcut is about to change anyway.
+            if let conflict, !isRecording {
+                WarningCard(title: conflict.title, message: conflict.message) {
+                    EmptyView()
+                }
+            }
+        }
+        .onDisappear(perform: stop)
+    }
+
+    private var row: some View {
         HStack(spacing: 8) {
             if let icon {
                 Image(systemName: icon)
                     .foregroundStyle(.secondary)
                     .frame(width: 20)
+                    .accessibilityHidden(true)
             }
             Text(label)
             Spacer()
-            if let conflictMessage, !isRecording {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
-                    .help(conflictMessage)
-            }
             Button {
                 toggle()
             } label: {
@@ -55,6 +68,13 @@ struct ShortcutRecorder: View {
             }
             .buttonStyle(.plain)
             .help(isRecording ? "Press a shortcut, or Escape to cancel" : "Click to record a shortcut")
+            .accessibilityLabel(ShortcutRowAccessibility.recorderLabel(action: accessibilityName ?? label))
+            .accessibilityValue(ShortcutRowAccessibility.recorderValue(
+                isRecording: isRecording,
+                shortcut: shortcut,
+                defaultMedia: mediaShortcut,
+                conflictTitle: conflict?.title
+            ))
 
             Menu {
                 if let mediaShortcut {
@@ -82,8 +102,8 @@ struct ShortcutRecorder: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .disabled(isRecording)
+            .accessibilityLabel(ShortcutRowAccessibility.menuLabel(action: accessibilityName ?? label))
         }
-        .onDisappear(perform: stop)
     }
 
     /// The recorder's trailing affordance: a pill while arming, the shortcut as individual
