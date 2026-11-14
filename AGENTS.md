@@ -83,7 +83,10 @@ pkill -x MonitorFlux || true
   around it, and `ColorScheduleView`'s hero rides in the form as its first section so its
   edges align with the cards below). Default content size is
   `mainWindowDefaultSize` (800×600) — a comfortable default, not a constraint: the grouped
-  forms cap and center their own content width, so wider windows stay well-formed. The
+  forms cap and center their own content width, so wider windows stay well-formed. A detail-pane
+  row that cannot shrink (fixed-size children, a fixed `.frame(width:)`) makes the split view
+  wider than the window at large zoom and clips the sidebar and cards on both sides — give such
+  rows a `ViewThatFits` fallback and check zoom steps 5 and 8 (`MONITORFLUX_ZOOM_STEP`). The
   sidebar is collapsible by dragging the divider, so `ContentView` binds `columnVisibility` and
   adds a toolbar sidebar toggle (⌃⌘S) — otherwise a collapsed sidebar can't be brought back.
 - **Window zoom** (`⌘+`/`⌘-`/`⌘0`, persisted as `AppPreferences.fontSizeStep`): semantic
@@ -205,8 +208,11 @@ pkill -x MonitorFlux || true
   the Warmth card mirrors the display cards), settings, and per-display controls. AirPlay/virtual
   displays get a stripped-down detail pane (overlay dimming only — no warmth/DDC/gamma/schedule,
   since those have no effect there).
-- `Views/FluxCurveEditor.swift` + `Services/ColorSchedule.swift`: the schedule curve. A draggable
-  "now" marker scrub-previews how the screen will look at any time — warmth via
+- `Views/FluxCurveEditor.swift` + `Services/ColorSchedule.swift`: the schedule curve. A "now"
+  marker (`Views/SchedulePreviewMarkers.swift`, shared with `HardwareScheduleChart`) scrub-previews
+  how the screen will look at any time — by drag, or as an adjustable "Preview time" (arrow keys
+  once focused with keyboard navigation, VoiceOver increment/decrement, a quarter-hour cyclic step
+  from `Support/SchedulePreviewStep.swift`, Escape / "Reset preview" to end it) — warmth via
   `AppStore.previewScheduleColor` (`schedulePreviewMinute`, a gamma override that doesn't touch
   stored prefs), plus each DDC external display's **scheduled brightness/contrast** at that time,
   sent transiently to the monitor firmware via `previewHardwareDDC` with **no stored-pref writes**
@@ -227,7 +233,8 @@ pkill -x MonitorFlux || true
   warmth Off/Fixed, and a state test cancelled them on the next unrelated preference write.
 - `Views/HardwareScheduleChart.swift`: the per-display brightness/contrast schedule chart (display
   pane ▸ Advanced), the smaller sibling of `FluxCurveEditor`. Its "now" line is draggable and
-  scrub-previews through the same `previewScheduleColor` — but passes `adoptClockMode: false` so
+  scrub-previews through `AppStore.previewHardwareSchedule` (the same preview with
+  `adoptClockMode: false` hard-coded) so
   scrubbing the hardware timeline never flips Warmth into Automatic. When a display's brightness or
   contrast schedule is on, the **popup** slider re-levels the *active phase* (via
   `AppStore.setScheduledPhaseBrightness`/`setScheduledPhaseContrast`, reading through
@@ -377,6 +384,8 @@ When a change is UI, hold it to this bar — and screenshot it before calling it
     on a Pacific-time Mac. `MONITORFLUX_LOCATION_QUERY=<prefix>` opens the Location row mid-search
     showing the suggestion list. Pair with `MONITORFLUX_SELECT=color MONITORFLUX_SCROLL_TO=schedule`
     to frame the rows for a snapshot.
+  - `MONITORFLUX_SCROLL_TO=shortcuts` frames the Keyboard pane's recorder rows (pair with
+    `MONITORFLUX_SHORTCUT_WARNING_DEMO=internal|external` for conflict cards).
   - `MONITORFLUX_OPEN_POPUP=1` opens the real popup **content** in a non-activating test panel on
     the built-in display ~1s after launch. This verifies layout, not the system menu-bar anchor
     or activation behavior. Pair with `MONITORFLUX_FAKE_DISPLAYS=N` for mock
