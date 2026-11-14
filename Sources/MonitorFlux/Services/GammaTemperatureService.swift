@@ -75,7 +75,8 @@ final class GammaTemperatureService {
     private var didAttemptSessionReset = false
     private var didWriteAdjustment = false
     /// Owners whose last restore write failed and whose captured baseline is still owed. Cleared
-    /// by a successful restore or re-adjustment write, or when the owner is no longer ours. Kept by physical/profile owner so routing churn cannot retarget it.
+    /// by a successful restore or re-adjustment write, or when the owner is no longer ours. Kept
+    /// by physical/profile owner so routing churn cannot retarget it.
     private var failedRestoreOwners: Set<GammaOwnership> = []
     private let io: GammaTableIO
 

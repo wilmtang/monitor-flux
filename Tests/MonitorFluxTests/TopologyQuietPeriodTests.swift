@@ -7,6 +7,25 @@ import Foundation
 import XCTest
 @testable import MonitorFlux
 
+/// Records each requested topology quiet period and holds it until `fire(_:)`, so a test decides
+/// exactly when each 400 ms / 1.5 s deadline elapses (inject via `withSafeAppStore`).
+@MainActor
+final class HeldRefreshSleeper {
+    private(set) var requested: [Duration] = []
+    private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    var sleep: @MainActor (Duration) async -> Void {
+        { [unowned self] delay in
+            let index = requested.count
+            requested.append(delay)
+            await withCheckedContinuation { waiting[index] = $0 }
+        }
+    }
+
+    func fire(_ index: Int) { waiting.removeValue(forKey: index)?.resume() }
+    func fireAll() { for index in waiting.keys.sorted() { fire(index) } }
+}
+
 /// F-02 (audit 2026-10-23): an explicit refresh must not open the topology barrier before an
 /// outstanding wake (1.5 s) or hotplug (400 ms) quiet period has elapsed. The quiet-period sleep
 /// is injected and held, so each deadline fires only when the test says so. The barrier
@@ -15,24 +34,6 @@ import XCTest
 @MainActor
 final class TopologyQuietPeriodTests: XCTestCase {
     private let probeToken = DDCConnectionToken(generation: 99, routingID: 7, effectiveID: 7, persistentKey: "probe")
-
-    /// Records each requested quiet period and holds it until `fire(_:)`.
-    @MainActor
-    private final class HeldSleeper {
-        private(set) var requested: [Duration] = []
-        private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
-
-        var sleep: @MainActor (Duration) async -> Void {
-            { [unowned self] delay in
-                let index = requested.count
-                requested.append(delay)
-                await withCheckedContinuation { waiting[index] = $0 }
-            }
-        }
-
-        func fire(_ index: Int) { waiting.removeValue(forKey: index)?.resume() }
-        func fireAll() { for index in waiting.keys.sorted() { fire(index) } }
-    }
 
     private func spin(until condition: () -> Bool, timeout: TimeInterval = 2,
                       file: StaticString = #filePath, line: UInt = #line) {
@@ -59,7 +60,7 @@ final class TopologyQuietPeriodTests: XCTestCase {
     }
 
     func testExplicitRefreshHonorsOutstandingWakeQuietPeriod() {
-        let sleeper = HeldSleeper()
+        let sleeper = HeldRefreshSleeper()
         let scheduler = DDCWriteScheduler(interval: 0)
         withSafeAppStore(scheduler: scheduler, displayRefreshSleep: sleeper.sleep) { store in
             store.scheduleDisplayRefresh(afterWake: true)
@@ -80,7 +81,7 @@ final class TopologyQuietPeriodTests: XCTestCase {
     }
 
     func testExplicitRefreshHonorsOutstandingHotplugQuietPeriod() {
-        let sleeper = HeldSleeper()
+        let sleeper = HeldRefreshSleeper()
         withSafeAppStore(displayRefreshSleep: sleeper.sleep) { store in
             store.scheduleDisplayRefresh()
             spin(until: { sleeper.requested.count == 1 })
@@ -95,7 +96,7 @@ final class TopologyQuietPeriodTests: XCTestCase {
     }
 
     func testExplicitRefreshOutsideQuietPeriodCompletesPromptly() {
-        let sleeper = HeldSleeper()
+        let sleeper = HeldRefreshSleeper()
         withSafeAppStore(displayRefreshSleep: sleeper.sleep) { store in
             store.refreshDisplays()
             XCTAssertFalse(store.topologyIsSettling, "no pending quiet period: refresh settles synchronously")
@@ -111,7 +112,7 @@ final class TopologyQuietPeriodTests: XCTestCase {
     }
 
     func testExplicitRefreshDuringQuietPeriodStillWaitsForHeldDDCWork() {
-        let sleeper = HeldSleeper()
+        let sleeper = HeldRefreshSleeper()
         let scheduler = DDCWriteScheduler(interval: 0)
         withSafeAppStore(scheduler: scheduler, displayRefreshSleep: sleeper.sleep) { store in
             scheduler.replaceValidConnections([probeToken])
@@ -136,7 +137,7 @@ final class TopologyQuietPeriodTests: XCTestCase {
     }
 
     func testOverlappingCallbacksExtendTheDeadlineForExplicitRefresh() {
-        let sleeper = HeldSleeper()
+        let sleeper = HeldRefreshSleeper()
         withSafeAppStore(displayRefreshSleep: sleeper.sleep) { store in
             store.scheduleDisplayRefresh(afterWake: true)
             store.scheduleDisplayRefresh()  // a hotplug callback during wake keeps the wake window
@@ -154,7 +155,7 @@ final class TopologyQuietPeriodTests: XCTestCase {
     }
 
     func testPreferenceReplacementDuringWakeQuietPeriodDoesNotOpenBarrier() {
-        let sleeper = HeldSleeper()
+        let sleeper = HeldRefreshSleeper()
         withSafeAppStore(displayRefreshSleep: sleeper.sleep) { store in
             store.scheduleDisplayRefresh(afterWake: true)
             store.resetAllSettingsToDefaults()
@@ -168,7 +169,7 @@ final class TopologyQuietPeriodTests: XCTestCase {
     }
 
     func testRefreshAfterTerminationNeverReopensBarrier() {
-        let sleeper = HeldSleeper()
+        let sleeper = HeldRefreshSleeper()
         withSafeAppStore(displayRefreshSleep: sleeper.sleep) { store in
             store.scheduleDisplayRefresh()
             store.refreshDisplays()
@@ -193,7 +194,7 @@ final class TopologyQuietPeriodTests: XCTestCase {
             )
         }
         let lut = CountingLUT()
-        let sleeper = HeldSleeper()
+        let sleeper = HeldRefreshSleeper()
         withSafeAppStore(gammaService: GammaTemperatureService(io: lut.io),
                          displayRefreshSleep: sleeper.sleep) { store in
             store.scheduleDisplayRefresh(afterWake: true)

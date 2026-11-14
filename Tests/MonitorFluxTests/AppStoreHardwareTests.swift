@@ -181,7 +181,8 @@ final class AppStoreHardwareTests: XCTestCase {
     }
 
     func testPreviewStartedDuringBarrierIsDiscardedWhenRefreshEndsIt() {
-        withSafeAppStore { store in
+        let sleeper = HeldRefreshSleeper()
+        withSafeAppStore(displayRefreshSleep: sleeper.sleep) { store in
             let display = store.displays.first { $0.key == "mock-display-0" }!
             store.updateDisplayPreferences(for: display) { p in
                 p.dimmingMode = .hardware
@@ -197,9 +198,16 @@ final class AppStoreHardwareTests: XCTestCase {
             store.previewScheduleColor(atMinute: 22 * 60, adoptClockMode: false)
             store.refreshDisplays()
             XCTAssertNil(store.schedulePreviewMinute)
-            let settled = expectation(description: "barrier settled")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { settled.fulfill() }
-            wait(for: [settled], timeout: 2)
+            // End the held 400 ms quiet period deterministically, then let the settled pass run.
+            let deadline = Date().addingTimeInterval(2)
+            while sleeper.requested.isEmpty, Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+            }
+            XCTAssertEqual(sleeper.requested, [.milliseconds(400)])
+            sleeper.fireAll()
+            while store.topologyIsSettling, Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+            }
             XCTAssertFalse(store.topologyIsSettling)
 
             store.setUnifiedBrightness(0.5, for: display)
