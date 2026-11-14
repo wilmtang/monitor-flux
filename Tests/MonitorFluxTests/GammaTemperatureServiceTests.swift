@@ -564,6 +564,31 @@ final class GammaTemperatureServiceTests: XCTestCase {
         XCTAssertEqual(fake.resetCount, 1)
     }
 
+    func testSessionEndsWhenParkedObligationIsReleasedByOwnershipLoss() {
+        for released in ["disconnect", "profile"] {
+            let pair = MirrorPair(aID: 8, bID: 7)
+            let fake = mirroredPairFake(pair)
+            let service = GammaTemperatureService(io: fake.io)
+            let warm = warmedPreferences(for: [pair.a, pair.b])
+            _ = service.apply(displays: [pair.a, pair.b], preferences: warm)
+            _ = service.apply(displays: [pair.a, pair.child], preferences: warm)
+            _ = service.apply(displays: [pair.a, pair.child], preferences: .defaultsWithWarmthOff)
+            XCTAssertTrue(service.debugState.didAttemptSessionReset, "B is parked and still owed")
+
+            if released == "disconnect" {
+                service.reconcileDisplayOwnership(displays: [pair.a])
+            } else {
+                fake.profileIdentifiers[pair.b.id] = "new-profile"
+                service.reconcileDisplayOwnership(displays: [pair.a, pair.child])
+            }
+            _ = service.apply(displays: [pair.a], preferences: .defaultsWithWarmthOff)
+            XCTAssertFalse(service.debugState.didAttemptSessionReset, "\(released): nothing owed ends the session")
+
+            _ = service.apply(displays: [pair.a], preferences: warmedPreferences(for: [pair.a]))
+            XCTAssertEqual(fake.resetCount, 2, "\(released): re-enabling starts a fresh clean-baseline session")
+        }
+    }
+
     func testExplicitRestoreReleasesParkedChildWithoutExtraReset() {
         let pair = MirrorPair(aID: 8, bID: 7)
         let fake = mirroredPairFake(pair)

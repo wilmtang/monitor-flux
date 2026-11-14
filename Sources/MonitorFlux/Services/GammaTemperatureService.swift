@@ -74,8 +74,8 @@ final class GammaTemperatureService {
     /// for a reset-only session.
     private var didAttemptSessionReset = false
     private var didWriteAdjustment = false
-    /// Owners whose last restore (or re-adjustment) write failed and whose captured baseline is
-    /// still owed. Kept by physical/profile owner so routing churn cannot retarget it.
+    /// Owners whose last restore write failed and whose captured baseline is still owed. Cleared
+    /// by a successful restore or re-adjustment write, or when the owner is no longer ours. Kept by physical/profile owner so routing churn cannot retarget it.
     private var failedRestoreOwners: Set<GammaOwnership> = []
     private let io: GammaTableIO
 
@@ -446,12 +446,14 @@ final class GammaTemperatureService {
     }
 
     private func restoreIfNeeded() -> Int {
-        guard !baselines.isEmpty || !appliedAdjustments.isEmpty else {
-            return 0
+        var failures = 0
+        if !baselines.isEmpty || !appliedAdjustments.isEmpty {
+            failures = restoreDisplays(Set(baselines.keys))
         }
-        let failures = restoreDisplays(Set(baselines.keys))
-        // A parked mirror child still owns a restore. Ending the session here would let the next
-        // write's session reset run as if nothing were owed.
+        // The session ends once nothing is owed — including when the last obligation was released
+        // by an ownership rebind (a parked child disconnected or changed profile) rather than by a
+        // restore here. A parked child that is still owed keeps the session open, so the next
+        // write's session reset does not run as if nothing were owed.
         if failures == 0, !hasRestoreObligations {
             didAttemptSessionReset = false
         }
