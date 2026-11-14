@@ -2444,6 +2444,13 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// The hardware (brightness/contrast) charts' preview: the same shared preview, but it never
+    /// adopts Warmth's clock mode — scrubbing a brightness timeline must not flip Warmth on. One
+    /// entry point, so the policy can't be dropped at a call site.
+    func previewHardwareSchedule(atMinute minute: Int) {
+        previewScheduleColor(atMinute: minute, adoptClockMode: false)
+    }
+
     /// End a schedule preview without restoring its captured live targets, for paths whose own
     /// settled replay re-applies the live state (topology refresh, preference replacement). The
     /// journal must end with the minute: a preview can begin while the barrier is held (capturing

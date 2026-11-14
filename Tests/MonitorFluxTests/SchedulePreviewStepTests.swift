@@ -40,7 +40,8 @@ final class SchedulePreviewStepTests: XCTestCase {
         XCTAssertEqual(SchedulePreviewStep.accessibilityValue(minute: 22 * 60, isPreviewing: false), "Now, \(time)")
     }
 
-    /// The hardware charts step with `adoptClockMode: false`: warmth stays Off or Fixed.
+    /// The hardware charts' entry point (`DisplayDetailView` wires it as `onPreview`) never
+    /// adopts clock mode: warmth stays Off or Fixed.
     func testHardwareStepPreviewLeavesOffAndFixedUnchanged() {
         withSafeAppStore { store in
             for mode in [ColorMode.off, .manual] {
@@ -49,7 +50,7 @@ final class SchedulePreviewStepTests: XCTestCase {
                 var minute = 23 * 60 + 50
                 for _ in 0..<3 {
                     minute = SchedulePreviewStep.stepped(from: minute, forward: true)
-                    store.previewScheduleColor(atMinute: minute, adoptClockMode: false)
+                    store.previewHardwareSchedule(atMinute: minute)
                 }
                 XCTAssertEqual(store.schedulePreviewMinute, 30)
                 XCTAssertEqual(store.preferences, before, "a preview never writes preferences")
