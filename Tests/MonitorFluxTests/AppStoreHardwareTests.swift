@@ -180,6 +180,37 @@ final class AppStoreHardwareTests: XCTestCase {
         }
     }
 
+    func testPreviewStartedDuringBarrierIsDiscardedWhenRefreshEndsIt() {
+        withSafeAppStore { store in
+            let display = store.displays.first { $0.key == "mock-display-0" }!
+            store.updateDisplayPreferences(for: display) { p in
+                p.dimmingMode = .hardware
+                p.scheduleBrightness = true
+                p.dayBrightness = 80; p.sunsetBrightness = 80; p.nightBrightness = 80
+            }
+            store.applyScheduledHardware()
+            store.setUnifiedBrightness(0.3, for: display)
+
+            // A preview begun while the barrier is held captures live targets but writes nothing;
+            // the refresh that ends it must discard that capture, not leave it for the next preview.
+            store.scheduleDisplayRefresh()
+            store.previewScheduleColor(atMinute: 22 * 60, adoptClockMode: false)
+            store.refreshDisplays()
+            XCTAssertNil(store.schedulePreviewMinute)
+            let settled = expectation(description: "barrier settled")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { settled.fulfill() }
+            wait(for: [settled], timeout: 2)
+            XCTAssertFalse(store.topologyIsSettling)
+
+            store.setUnifiedBrightness(0.5, for: display)
+            store.previewScheduleColor(atMinute: 22 * 60, adoptClockMode: false)
+            store.clearSchedulePreview()
+            XCTAssertEqual(store.displayPreferences(for: display).hardwareBrightness, 50,
+                           "the new preview restores the value live when it began, not a stale capture")
+            store.prepareForTermination()
+        }
+    }
+
     func testTerminationInvalidatesDelayedTopologyReplay() {
         withSafeAppStore { store in
             store.scheduleDisplayRefresh()

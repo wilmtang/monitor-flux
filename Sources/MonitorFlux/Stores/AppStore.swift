@@ -749,9 +749,7 @@ final class AppStore: ObservableObject {
     func refreshDisplays() {
         guard !scheduledRefreshPending else {
             beginTopologySettlement()
-            if schedulePreviewMinute != nil {
-                schedulePreviewMinute = nil
-            }
+            discardSchedulePreview()
             return
         }
         runSettledInventoryPass()
@@ -765,9 +763,7 @@ final class AppStore: ObservableObject {
         let refreshRevision = topologyRefreshRevision
         // A display change (or the Refresh button) ends any schedule preview, so the user isn't
         // stranded on a previewed color or brightness.
-        if schedulePreviewMinute != nil {
-            schedulePreviewMinute = nil
-        }
+        discardSchedulePreview()
         // A wake/reconnect can reset a monitor while preserving its CGDirectDisplayID. Forget all
         // "already applied" targets so the schedule below really re-sends brightness/contrast;
         // restoreHardwareSettings deliberately skips scheduled controls, so retaining this state
@@ -804,10 +800,7 @@ final class AppStore: ObservableObject {
         topologyIsSettling = true
         topologyGeneration += 1
         ddcWriteScheduler.replaceValidConnections([])
-        if schedulePreviewMinute != nil {
-            schedulePreviewMinute = nil
-            _ = hardwarePreviewJournal.end()
-        }
+        discardSchedulePreview()
         if ddcWriteJournal.clearForTopologyChange() {
             ddcWriteFailures = [:]
         }
@@ -1482,7 +1475,8 @@ final class AppStore: ObservableObject {
                 loginItemMessage = error.localizedDescription
             }
         }
-        schedulePreviewMinute = nil
+        // The replacement owns every target now; the settled refresh below replays it.
+        discardSchedulePreview()
         preferences = normalized
         pendingPreferencesSave?.cancel()
         pendingPreferencesSave = nil
@@ -2427,6 +2421,18 @@ final class AppStore: ObservableObject {
         } else {
             applySchedulePreview(clamped)
         }
+    }
+
+    /// End a schedule preview without restoring its captured live targets, for paths whose own
+    /// settled replay re-applies the live state (topology refresh, preference replacement). The
+    /// journal must end with the minute: a preview can begin while the barrier is held (capturing
+    /// live targets, writing nothing), and a journal left active would make the next preview skip
+    /// its capture and later restore that stale one.
+    private func discardSchedulePreview() {
+        if schedulePreviewMinute != nil {
+            schedulePreviewMinute = nil
+        }
+        _ = hardwarePreviewJournal.end()
     }
 
     /// Drop any active schedule preview and restore the live color. Idempotent.
