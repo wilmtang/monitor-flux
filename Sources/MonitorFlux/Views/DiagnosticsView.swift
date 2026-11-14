@@ -21,7 +21,7 @@ struct DiagnosticsView: View {
             appSection
             colorSection
             ddcSection
-            ForEach(store.displays) { display in
+            ForEach(store.orderedDisplays) { display in
                 displaySection(display)
             }
             actionsSection
@@ -80,11 +80,7 @@ struct DiagnosticsView: View {
             }
             LabeledContent(
                 "Gamma conflict",
-                value: store.gammaConflictDetected
-                    ? (store.gammaConflictApps.isEmpty
-                        ? "Foreign gamma change detected"
-                        : "Detected — \(store.gammaConflictApps.joined(separator: ", "))")
-                    : "None detected"
+                value: gammaConflictSummary
             )
         }
     }
@@ -249,6 +245,10 @@ struct DiagnosticsView: View {
         }
     }
 
+    private var gammaConflictSummary: String {
+        GammaConflictApp.diagnosticsSummary(detected: store.gammaConflictDetected, apps: store.gammaConflictApps)
+    }
+
     /// The whole pane as plain text, mirroring the rows above so the report and the screen
     /// can't drift apart in structure.
     private func reportText() -> String {
@@ -284,7 +284,7 @@ struct DiagnosticsView: View {
             lines.append("Sunrise today: \(solarLabel(times.sunriseMinutes))")
             lines.append("Sunset today: \(solarLabel(times.sunsetMinutes))")
         }
-        lines.append("Gamma conflict: \(store.gammaConflictDetected ? "detected (\(store.gammaConflictApps.joined(separator: ", ")))" : "none detected")")
+        lines.append("Gamma conflict: \(gammaConflictSummary)")
 
         lines.append("")
         lines.append("DDC")
@@ -292,7 +292,7 @@ struct DiagnosticsView: View {
         lines.append("Fallback path: \(store.ddcStatus.toolPath ?? "none")")
         lines.append("Last status: \(store.ddcMessage)")
 
-        for display in store.displays {
+        for display in store.orderedDisplays {
             let preferences = store.displayPreferences(for: display)
             let bounds = CGDisplayBounds(display.id)
             lines.append("")

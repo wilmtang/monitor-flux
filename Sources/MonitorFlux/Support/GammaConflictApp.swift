@@ -25,6 +25,19 @@ enum GammaConflictApp {
         ("pro.betterdisplay.betterdisplay", "BetterDisplay"),
     ]
 
+    /// The one Diagnostics wording for the conflict state, shared by the pane and the copied
+    /// report so they can't drift. An unknown writer is reported as unknown — never attributed
+    /// to Night Shift or any app without evidence — and blank names are ignored.
+    static func diagnosticsSummary(detected: Bool, apps: [String]) -> String {
+        guard detected else {
+            return "None detected"
+        }
+        let names = apps.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return names.isEmpty
+            ? "Foreign gamma change detected (source unknown)"
+            : "Detected — likely \(names.joined(separator: ", "))"
+    }
+
     /// Names of known gamma apps among `bundleIDs`, de-duplicated and in `known` order. Pure, so
     /// the matching is unit-testable without a live `NSWorkspace`.
     static func names(forRunningBundleIDs bundleIDs: [String]) -> [String] {
