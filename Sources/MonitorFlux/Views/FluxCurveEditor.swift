@@ -44,6 +44,10 @@ struct FluxCurveEditor: View {
     /// Called with a handle's phase and its dragged minute-of-day (already clamped into cyclic
     /// order) while times are unlocked. The owner commits it to the store.
     var onTimeEdit: (ColorPhase, Int) -> Void = { _, _ in }
+    /// Called with a handle's phase just before a drag or accessibility adjustment changes it, so
+    /// the owner can point its phase slider at the handle being edited. Fires on every drag tick;
+    /// the owner ignores repeats.
+    var onSelectPhase: (ColorPhase) -> Void = { _ in }
 
     /// Resolves the phase fill colors (some are appearance-adaptive) to concrete sRGB here in the
     /// view — where the appearance is known — so the fill can blend them numerically inside `Canvas`.
@@ -312,6 +316,7 @@ struct FluxCurveEditor: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        onSelectPhase(handle.phase)
                         update(handle, location: value.location, size: size)
                     }
             )
@@ -320,6 +325,7 @@ struct FluxCurveEditor: View {
             // VO ↑/↓ adjusts the handle's temperature in the same 100 K steps a drag rounds to;
             // the phase's *time* stays keyboard-editable through the steppers below the chart.
             .accessibilityAdjustableAction { direction in
+                onSelectPhase(handle.phase)
                 let delta = direction == .increment ? 100 : -100
                 setTemperature((temperature(for: handle.phase) + delta).clamped(to: ControlRanges.kelvin), for: handle)
             }

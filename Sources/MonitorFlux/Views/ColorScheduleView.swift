@@ -123,18 +123,13 @@ struct ColorScheduleView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     VStack(spacing: 4) {
-                        Picker("Phase", selection: $selectedPhase) {
+                        Picker("Phase", selection: phasePickerBinding) {
                             ForEach(ColorPhase.allCases) { phase in
                                 Text(phase.label).tag(phase)
                             }
                         }
                         .pickerStyle(.segmented)
                         .frame(width: 380)
-                        // Switching phases is a fresh editing intent, so drop any scrub preview and
-                        // snap the time line back to "now" — the same reset we do on enter/leave.
-                        .onChange(of: selectedPhase) { _, _ in
-                            store.clearSchedulePreview()
-                        }
 
                         Text("Pick a phase, then drag the slider above to set its warmth.")
                             .zoomFont(.caption)
@@ -156,7 +151,8 @@ struct ColorScheduleView: View {
                         wakeTickMinute: wakeTickMinute,
                         previewMinute: store.schedulePreviewMinute,
                         onPreview: { store.previewScheduleColor(atMinute: $0) },
-                        onTimeEdit: { phase, minute in commitTimeEdit(phase, rawMinute: minute) }
+                        onTimeEdit: { phase, minute in commitTimeEdit(phase, rawMinute: minute) },
+                        onSelectPhase: { selectPhase($0, origin: .curveHandle) }
                     )
                     .background(
                         // Semantic fill so the card reads in both appearances — flat white was
@@ -407,6 +403,28 @@ struct ColorScheduleView: View {
                     preferences.setTemperature(rounded, for: selectedPhase)
                 }
             }
+        }
+    }
+
+    /// The phase picker's selection. Its setter only runs for a user pick, which is a fresh
+    /// editing intent: drop any scrub preview and snap the time line back to "now" — the same
+    /// reset we do on enter/leave. A curve handle selects through `selectPhase` directly and
+    /// keeps the preview (see `SchedulePhaseSelection`).
+    private var phasePickerBinding: Binding<ColorPhase> {
+        Binding {
+            selectedPhase
+        } set: { phase in
+            selectPhase(phase, origin: .picker)
+        }
+    }
+
+    private func selectPhase(_ phase: ColorPhase, origin: SchedulePhaseSelection.Origin) {
+        guard let change = SchedulePhaseSelection.select(phase, current: selectedPhase, origin: origin) else {
+            return
+        }
+        selectedPhase = change.phase
+        if change.endsPreview {
+            store.clearSchedulePreview()
         }
     }
 
