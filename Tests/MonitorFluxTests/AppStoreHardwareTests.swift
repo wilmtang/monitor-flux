@@ -229,6 +229,8 @@ final class AppStoreHardwareTests: XCTestCase {
 
 /// Exercise the real store integration with in-memory preferences and mock displays. Every
 /// store remains in safe mode even after the temporary process environment is restored.
+/// A `gammaService` passed here MUST be built with fake `GammaTableIO`: the store is allowed to
+/// drive it in safe mode.
 @MainActor
 func withSafeAppStore(
     backend: any NativeBrightnessControlling = UnavailableTestBacklight(),
@@ -259,7 +261,8 @@ func withSafeAppStore(
         for (key, value) in previous { setenv(key, value, 1) }
     }
     try body(AppStore(nativeBrightnessBackend: backend, ddcWriteScheduler: scheduler,
-                      gammaService: gammaService, gammaRestoreRetry: gammaRestoreRetry))
+                      gammaService: gammaService, gammaRestoreRetry: gammaRestoreRetry,
+                      allowsSafeModeGammaIO: gammaService != nil))
 }
 
 struct UnavailableTestBacklight: NativeBrightnessControlling {

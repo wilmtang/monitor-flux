@@ -159,9 +159,8 @@ final class AppStore: ObservableObject {
     /// topology settle, or explicit retry — never restarted by its own ticks.
     private let gammaRestoreRetry: GammaRecoveryScheduler
     private var armedRestoreOwners: Set<GammaOwnership> = []
-    /// Test seam: an injected gamma service owns its (fake) LUT I/O, so the store may drive it
-    /// in safe mode. Safe mode still blocks every other hardware writer.
-    private let gammaServiceIsInjected: Bool
+    /// Test seam, see `init(allowsSafeModeGammaIO:)`. Safe mode still blocks every other writer.
+    private let safeModeAllowsGammaIO: Bool
     /// Software dimming for AirPlay/virtual displays, which ignore gamma (see `ShadeController`).
     private let shadeController = ShadeController()
     /// Builds and re-anchors the settings and onboarding windows (see `WindowCoordinator`).
@@ -228,16 +227,24 @@ final class AppStore: ObservableObject {
     /// (see `promoteInAppSwitcher`); non-empty means a pass is active.
     private var dockTransitionSmoothing = Set<AnyCancellable>()
 
+    /// - Parameters:
+    ///   - gammaService: test seam for the single gamma writer. Production passes nil and gets
+    ///     the system LUT I/O.
+    ///   - allowsSafeModeGammaIO: lets `reconcileColor` drive the injected `gammaService` even in
+    ///     safe mode. Only for tests whose injected service uses **fake** `GammaTableIO`: passing
+    ///     a service built with the default `.system` I/O here would write real gamma in safe mode.
+    ///     Ignored when `gammaService` is nil, so production can never opt in.
     init(
         nativeBrightnessBackend: any NativeBrightnessControlling = NativeBrightnessBackend(),
         ddcWriteScheduler: DDCWriteScheduler? = nil,
         gammaService: GammaTemperatureService? = nil,
-        gammaRestoreRetry: GammaRecoveryScheduler? = nil
+        gammaRestoreRetry: GammaRecoveryScheduler? = nil,
+        allowsSafeModeGammaIO: Bool = false
     ) {
         self.nativeBrightnessBackend = nativeBrightnessBackend
         self.ddcWriteScheduler = ddcWriteScheduler ?? DDCWriteScheduler()
         self.gammaService = gammaService ?? GammaTemperatureService()
-        gammaServiceIsInjected = gammaService != nil
+        safeModeAllowsGammaIO = allowsSafeModeGammaIO && gammaService != nil
         self.gammaRestoreRetry = gammaRestoreRetry ?? GammaRecoveryScheduler()
         let environment = ProcessInfo.processInfo.environment
         safeMode = LaunchEnvironment.usesSafeMode(environment)
@@ -2324,7 +2331,7 @@ final class AppStore: ObservableObject {
             colorMessage = "Waiting for displays…"
             return
         }
-        guard !safeMode || gammaServiceIsInjected else {
+        guard !safeMode || safeModeAllowsGammaIO else {
             if colorMessage != "Safe mode — warmth not applied" {
                 colorMessage = "Safe mode — warmth not applied"
             }
