@@ -88,9 +88,9 @@ pkill -x MonitorFlux || true
   wider than the window at large zoom and clips the sidebar and cards on both sides — give such
   rows a `ViewThatFits` fallback and check zoom steps 5 and 8 (`MONITORFLUX_ZOOM_STEP`). The sidebar
   width scales with the zoom only up to a cap (`settingsSidebarWidth`, 340 pt ideal) so the
-  detail pane keeps most of the default window at 200%. The
-  sidebar is collapsible by dragging the divider, so `ContentView` binds `columnVisibility` and
-  adds a toolbar sidebar toggle (⌃⌘S) — otherwise a collapsed sidebar can't be brought back.
+  detail pane keeps most of the default window at 200%. The sidebar is collapsible by dragging
+  the divider, so `ContentView` binds `columnVisibility` and adds a toolbar sidebar toggle (⌃⌘S)
+  — otherwise a collapsed sidebar can't be brought back.
 - **Window zoom** (`⌘+`/`⌘-`/`⌘0`, persisted as `AppPreferences.fontSizeStep`): semantic
   sizing only — root `.font(.system(size:))` + stepped `.controlSize` on `ContentView`,
   explicit fonts on the sidebar rows/headers (the sidebar list style ignores the environment
@@ -236,9 +236,8 @@ pkill -x MonitorFlux || true
 - `Views/HardwareScheduleChart.swift`: the per-display brightness/contrast schedule chart (display
   pane ▸ Advanced), the smaller sibling of `FluxCurveEditor`. Its "now" line is draggable and
   scrub-previews through `AppStore.previewHardwareSchedule` (the same preview with
-  `adoptClockMode: false` hard-coded) so
-  scrubbing the hardware timeline never flips Warmth into Automatic. When a display's brightness or
-  contrast schedule is on, the **popup** slider re-levels the *active phase* (via
+  `adoptClockMode: false` hard-coded) so scrubbing the hardware timeline never flips Warmth into
+  Automatic. When a display's brightness or contrast schedule is on, the **popup** slider re-levels the *active phase* (via
   `AppStore.setScheduledPhaseBrightness`/`setScheduledPhaseContrast`, reading through
   `scheduledBrightnessPosition`/`scheduledContrastValue`) and stays on schedule — the exact
   analogue of the popup warmth slider re-warming the live phase. Gated by `isBrightnessScheduled`/

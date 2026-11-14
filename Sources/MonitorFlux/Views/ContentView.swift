@@ -155,6 +155,8 @@ struct ContentView: View {
         // highlight (measured: 2 pt at zoom step 5). Grow the row with the zoom — the
         // padding is zero at 100%, keeping the native row untouched.
         .padding(.vertical, sidebarRowExtraPadding)
+        // A long display name truncates in the capped sidebar; hovering recovers it.
+        .help(title)
     }
 
     /// Half the difference between the zoom-proportional row height (28 pt × scale) and the

@@ -69,7 +69,12 @@ struct ColorScheduleView: View {
         Image(systemName: statusIcon.symbol)
             .zoomFont(size: 30)
             .foregroundStyle(statusIcon.color)
-            .frame(width: 44, height: 44)
+            // The glyph scales with the zoom, so its box must too or it spills into the card
+            // edge and the headline at large zoom.
+            .frame(
+                width: (44 * store.preferences.settingsZoomScale).rounded(),
+                height: (44 * store.preferences.settingsZoomScale).rounded()
+            )
             .contentTransition(.symbolEffect(.replace))
     }
 
@@ -215,10 +220,12 @@ struct ColorScheduleView: View {
                     Spacer(minLength: 8)
                     timeStepper(.bedtime, title: "Bedtime", tint: .phaseBedtime)
                 }
+                // Stacked, the titles share the widest title's width so the times and chevrons
+                // line up in columns instead of stepping right with each longer title.
                 VStack(alignment: .leading, spacing: 8) {
-                    timeStepper(.daytime, title: "Wake", tint: .phaseDaytime)
-                    timeStepper(.sunset, title: "Sunset", tint: .phaseSunset)
-                    timeStepper(.bedtime, title: "Bedtime", tint: .phaseBedtime)
+                    timeStepper(.daytime, title: "Wake", tint: .phaseDaytime, titleSlot: "Bedtime")
+                    timeStepper(.sunset, title: "Sunset", tint: .phaseSunset, titleSlot: "Bedtime")
+                    timeStepper(.bedtime, title: "Bedtime", tint: .phaseBedtime, titleSlot: "Bedtime")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -620,7 +627,9 @@ struct ColorScheduleView: View {
     /// increments. While following the sun only Wake stays editable — sunset and bedtime are
     /// derived, so their steppers disable, keeping their hue at reduced strength (the value is
     /// still worth reading; it just isn't yours to type).
-    private func timeStepper(_ phase: ColorPhase, title: String, tint: Color) -> some View {
+    private func timeStepper(
+        _ phase: ColorPhase, title: String, tint: Color, titleSlot: String? = nil
+    ) -> some View {
         let locked = followsSunset && phase != .daytime
         // Build the row by hand rather than with `Stepper`'s own label: a labelled Stepper
         // stretches, parking its chevrons at the cell's trailing edge, far from the time they
@@ -629,9 +638,17 @@ struct ColorScheduleView: View {
         let minute = displayedMinutes(for: phase)
         return HStack(spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(title)
+                // `titleSlot` reserves another title's width (the stacked layout passes the
+                // widest), the same hidden-placeholder trick as the time column below.
+                Text(titleSlot ?? title)
                     .zoomFont(.callout)
-                    .foregroundStyle(tint.opacity(locked ? 0.5 : 0.9))
+                    .hidden()
+                    .overlay(alignment: .leading) {
+                        Text(title)
+                            .zoomFont(.callout)
+                            .foregroundStyle(tint.opacity(locked ? 0.5 : 0.9))
+                            .fixedSize()
+                    }
                 // Reserve the column at a two-digit-hour width so the chevrons don't jump
                 // when the hour shrinks (12:00 → 1:00). The hidden placeholder keeps the same
                 // AM/PM as the value; the real time left-aligns inside the fixed slot.
