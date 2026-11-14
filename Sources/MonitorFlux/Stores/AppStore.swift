@@ -2001,6 +2001,9 @@ final class AppStore: ObservableObject {
     }
 
     private func refreshHotKeys() {
+        guard !preparedForTermination else {
+            return
+        }
         if shortcutRecordingSession.hasActiveOwner {
             _ = hotKeyCenter.update([:])
             return
@@ -2247,6 +2250,10 @@ final class AppStore: ObservableObject {
         ddcWriteScheduler.replaceValidConnections([])
         pendingNativeBrightness.removeAll()
         _ = hardwarePreviewJournal.end()
+        // Release the global shortcut registrations and the media-key tap explicitly, before
+        // their callback owners can go away; `refreshHotKeys` stays inert from here on.
+        hotKeyCenter.stop()
+        keyboardService.stop()
         if !safeMode {
             gammaService.restoreIfWritten(displays: displayService.listDisplays())
         }

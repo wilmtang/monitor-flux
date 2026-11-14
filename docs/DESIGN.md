@@ -300,6 +300,17 @@ to start whenever media-key control is enabled; `start()` accepts an existing ta
 loss stops the tap immediately, and stopping clears owned key-down state so a later unmatched
 key-up passes through to macOS after restart.
 
+Native callback lifetime (tap and Carbon hot keys alike): the C callback's context is a small
+retained relay holding a *weak* reference to the Swift owner, never an unretained `self`. `stop()`
+disables the tap, removes and invalidates its run-loop source, invalidates the mach port, then
+releases the relay; `HotKeyCenter.stop()` unregisters every token, and the Carbon handler is
+removed with the last registration. Both are idempotent and restartable, and
+`AppStore.prepareForTermination` calls them. The native handles live in plain nonisolated holder
+classes whose `deinit` performs the same teardown if the owner is released without `stop()` —
+a main-actor class's nonisolated `deinit` can't reach them, and `isolated deinit` needs a newer
+runtime than the macOS 14 target. The center drops presses for actions it hasn't registered right
+now, so a press arriving after `stop()` or a replacement does nothing.
+
 ## Import/reset side effects
 
 Import and factory reset replace the preference blob, but some settings also own system state.

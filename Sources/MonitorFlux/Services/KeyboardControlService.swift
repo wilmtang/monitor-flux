@@ -44,11 +44,96 @@ enum MediaKey {
     }
 }
 
+/// The CoreGraphics calls behind the media-key tap. Injectable so lifecycle tests can stand a
+/// plain `CFMachPort` in for the tap — ordinary tests must never create a real event tap.
+struct MediaKeyTapIO {
+    var isTrusted: () -> Bool
+    /// Create the (not yet enabled) tap, delivering events with `userInfo` as the refcon.
+    var createTap: (_ userInfo: UnsafeMutableRawPointer) -> CFMachPort?
+    var setEnabled: (CFMachPort, Bool) -> Void
+    var isEnabled: (CFMachPort) -> Bool
+
+    static var system: MediaKeyTapIO {
+        MediaKeyTapIO(
+            isTrusted: { AXIsProcessTrusted() },
+            createTap: { userInfo in
+                // keyDown/keyUp catch the modern brightness keys (virtual codes 144/145);
+                // NSSystemDefined catches volume (and brightness on older Macs). Session tap,
+                // since the brightness keys are synthesized above the HID layer and never reach
+                // a `.cghidEventTap`.
+                let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+                    | CGEventMask(1 << CGEventType.keyUp.rawValue)
+                    | CGEventMask(1 << CGEventType.nsSystemDefined)
+                return CGEvent.tapCreate(
+                    tap: .cgSessionEventTap,
+                    place: .headInsertEventTap,
+                    options: .defaultTap,
+                    eventsOfInterest: mask,
+                    callback: mediaKeyTapCallback,
+                    userInfo: userInfo
+                )
+            },
+            setEnabled: { CGEvent.tapEnable(tap: $0, enable: $1) },
+            isEnabled: { CGEvent.tapIsEnabled(tap: $0) }
+        )
+    }
+}
+
+/// The tap's refcon. The installed tap retains it, so CoreGraphics never holds a pointer to the
+/// service itself; an event racing the service's release finds nil and passes through.
+private final class MediaKeyTapRelay {
+    weak var service: KeyboardControlService?
+    init(_ service: KeyboardControlService) { self.service = service }
+}
+
+/// The native tap resources one service owns. A plain (nonisolated) class so its `deinit` can
+/// tear down a still-installed tap when the service goes away — the main-actor service's
+/// nonisolated deinit cannot touch them. Only the service mutates it, on the main actor.
+private final class MediaKeyTapHandles {
+    private let setEnabled: (CFMachPort, Bool) -> Void
+    private(set) var tap: CFMachPort?
+    private(set) var source: CFRunLoopSource?
+    private var context: Unmanaged<MediaKeyTapRelay>?
+
+    init(setEnabled: @escaping (CFMachPort, Bool) -> Void) {
+        self.setEnabled = setEnabled
+    }
+
+    deinit {
+        tearDown()
+    }
+
+    func install(tap: CFMachPort, source: CFRunLoopSource, context: Unmanaged<MediaKeyTapRelay>) {
+        self.tap = tap
+        self.source = source
+        self.context = context
+    }
+
+    /// Disable, unschedule, and invalidate before releasing the refcon, so no callback can run
+    /// with it afterwards. Idempotent.
+    func tearDown() {
+        if let tap {
+            setEnabled(tap, false)
+        }
+        if let source {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            CFRunLoopSourceInvalidate(source)
+        }
+        if let tap {
+            CFMachPortInvalidate(tap)
+        }
+        tap = nil
+        source = nil
+        context?.release()
+        context = nil
+    }
+}
+
 @MainActor
 final class KeyboardControlService {
     private(set) var isActive = false
-    private var eventTap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
+    private let io: MediaKeyTapIO
+    private let handles: MediaKeyTapHandles
     /// Media keys whose key-down we handled, so we swallow only their matching key-up.
     /// Without this, a key we let through (e.g. volume on a speakerless monitor) would have
     /// its key-up swallowed anyway, handing the system an unbalanced down-without-up.
@@ -69,65 +154,59 @@ final class KeyboardControlService {
     /// a combination can't also move brightness or volume.
     var onRecordShortcut: ((MediaKeyShortcut) -> Void)?
 
-    var hasAccessibilityPermission: Bool {
-        AXIsProcessTrusted()
+    init(io: MediaKeyTapIO = .system) {
+        self.io = io
+        handles = MediaKeyTapHandles(setEnabled: io.setEnabled)
     }
+
+    var hasAccessibilityPermission: Bool {
+        io.isTrusted()
+    }
+
+    /// The installed tap's run-loop source, for lifecycle tests.
+    var installedRunLoopSource: CFRunLoopSource? { handles.source }
 
     /// Opens the Accessibility prompt so the user can grant permission.
     func requestAccessibilityPermission() {
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
 
+    /// Install and enable the tap. Restartable after `stop()`; a tap the system disabled is
+    /// torn down and recreated.
     @discardableResult
     func start() -> Bool {
         if isActive {
-            if let eventTap, CGEvent.tapIsEnabled(tap: eventTap) {
+            if let tap = handles.tap, io.isEnabled(tap) {
                 return true
             }
             stop()
         }
-        guard AXIsProcessTrusted() else {
+        guard io.isTrusted() else {
             AppLog.keyboard.notice("Media-key tap not started: Accessibility not granted")
             return false
         }
 
-        // keyDown/keyUp catch the modern brightness keys (virtual codes 144/145); NSSystemDefined
-        // catches volume (and brightness on older Macs). Session tap, since the brightness keys
-        // are synthesized above the HID layer and never reach a `.cghidEventTap`.
-        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
-            | CGEventMask(1 << CGEventType.keyUp.rawValue)
-            | CGEventMask(1 << CGEventType.nsSystemDefined)
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: mediaKeyTapCallback,
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
-        ) else {
+        let context = Unmanaged.passRetained(MediaKeyTapRelay(self))
+        guard let tap = io.createTap(context.toOpaque()),
+              let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        else {
+            context.release()
             return false
         }
-
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-        eventTap = tap
-        runLoopSource = source
+        io.setEnabled(tap, true)
+        handles.install(tap: tap, source: source, context: context)
         isActive = true
         AppLog.keyboard.notice("Media-key tap started")
         return true
     }
 
+    /// The explicit end of the tap: disable, remove, and invalidate it, then release its
+    /// callback context. Idempotent; `start()` may install a fresh tap afterwards. If the
+    /// service is released without this, `MediaKeyTapHandles` performs the same teardown.
     func stop() {
         let wasActive = isActive
-        if let eventTap {
-            CGEvent.tapEnable(tap: eventTap, enable: false)
-        }
-        if let runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
-        }
-        eventTap = nil
-        runLoopSource = nil
+        handles.tearDown()
         ownedKeys.removeAll()
         isActive = false
         if wasActive {
@@ -136,8 +215,8 @@ final class KeyboardControlService {
     }
 
     func reEnableAfterDisable() {
-        if let eventTap {
-            CGEvent.tapEnable(tap: eventTap, enable: true)
+        if let tap = handles.tap {
+            io.setEnabled(tap, true)
             // The system disables the tap if our callback is ever too slow — worth a persisted
             // breadcrumb, since it means media keys briefly stopped routing.
             AppLog.keyboard.notice("Media-key tap re-enabled after system disable")
@@ -225,10 +304,16 @@ private func mediaKeyTapCallback(
     event: CGEvent,
     refcon: UnsafeMutableRawPointer?
 ) -> Unmanaged<CGEvent>? {
+    // The tap's source is scheduled on the main run loop, so callbacks arrive on the main thread.
     guard let refcon else {
         return Unmanaged.passUnretained(event)
     }
-    let service = Unmanaged<KeyboardControlService>.fromOpaque(refcon).takeUnretainedValue()
+    nonisolated(unsafe) let relayPointer = refcon
+    guard let service = MainActor.assumeIsolated({
+        Unmanaged<MediaKeyTapRelay>.fromOpaque(relayPointer).takeUnretainedValue().service
+    }) else {
+        return Unmanaged.passUnretained(event)
+    }
 
     // The system disables the tap if our callback is ever too slow; re-enable it.
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
