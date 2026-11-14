@@ -161,26 +161,27 @@ struct SettingsView: View {
             // second copy on the same screen read as two different actions.
             Section("Backup") {
                 if store.corruptPreferencesRecovery != nil {
+                    // True both right after the failed load (defaults in use) and after an import
+                    // resolved a newer copy (imported settings in use): say "current", not "defaults".
+                    let copies = store.corruptPreferencesRecoveries.count
                     WarningCard(
                         title: "MonitorFlux could not read your saved settings",
-                        message: "Defaults are active. You can export the original settings for recovery, or keep the defaults when you are ready."
-                            + (store.corruptPreferencesRecoveries.count > 1
-                               ? " \(store.corruptPreferencesRecoveries.count) unreadable copies are saved; each appears here in turn."
-                               : ""),
+                        message: "Your current settings are in use. Export the unreadable copy to recover it, or discard it."
+                            + (copies > 1 ? " \(copies) unreadable copies are saved. The next appears after this one." : ""),
                         onClose: nil
                     ) {
                         HStack(spacing: 12) {
                             Button("Export Original Settings…") {
                                 exportOriginalSettings()
                             }
-                            Button("Keep Defaults") {
+                            Button("Keep Current Settings") {
                                 store.keepDefaultsAfterCorruptPreferences()
-                                settingsTransferMessage = "Kept the current defaults."
+                                settingsTransferMessage = "Kept the current settings."
                             }
                         }
                     }
                     .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Saved settings could not be read. Defaults are active. Export Original Settings or Keep Defaults.")
+                    .accessibilityLabel("Saved settings could not be read. Current settings are in use. Export Original Settings or Keep Current Settings.")
                 }
 
                 Button {

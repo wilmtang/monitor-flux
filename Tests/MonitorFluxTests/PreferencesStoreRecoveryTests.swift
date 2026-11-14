@@ -154,12 +154,13 @@ final class PreferencesStoreRecoveryTests: XCTestCase {
         let (defaults, suite) = isolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         // What the old single-pointer build left after two incidents: the first blob orphaned,
-        // the pointer naming only the second. Plus a dangling pointer target must be ignored.
+        // the pointer naming only the second. Plus a listed id whose bytes are gone must be dropped.
         let orphan = Data([0x00, 0xFF, 0x01])
         let current = Data("second invalid".utf8)
         defaults.set(orphan, forKey: prefix + "aaa-orphan")
         defaults.set(current, forKey: prefix + "bbb-current")
         defaults.set("bbb-current", forKey: prefix + "current")
+        defaults.set(["zzz-dangling"], forKey: prefix + "pending") // listed, but its bytes are gone
         defaults.set(try PreferencesStore.exportData(.defaults), forKey: PreferencesStore.preferencesKey)
 
         let load = PreferencesStore.load(defaults: defaults)
@@ -169,6 +170,10 @@ final class PreferencesStoreRecoveryTests: XCTestCase {
             .init(identifier: "aaa-orphan", data: orphan),
             .init(identifier: "bbb-current", data: current),
         ])
+        XCTAssertEqual(defaults.stringArray(forKey: prefix + "pending"), ["aaa-orphan", "bbb-current"],
+                       "the dangling id is dropped from the list")
+        XCTAssertEqual(defaults.data(forKey: prefix + "aaa-orphan"), orphan, "no preserved bytes removed")
+        XCTAssertEqual(defaults.data(forKey: prefix + "bbb-current"), current)
         // Resolving the pointer's incident leaves the adopted orphan reachable.
         PreferencesStore.resolveCorruptRecovery(identifier: "bbb-current", defaults: defaults)
         XCTAssertEqual(PreferencesStore.load(defaults: defaults).corruptRecovery,

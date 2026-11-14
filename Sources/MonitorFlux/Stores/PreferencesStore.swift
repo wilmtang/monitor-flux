@@ -109,7 +109,7 @@ enum PreferencesStore {
         return preferences
     }
 
-    /// Explicitly resolve one incident (Keep Defaults, or a successful recovery import): drop
+    /// Explicitly resolve one incident (Keep Current Settings, or a successful recovery import): drop
     /// its identifier and its preserved bytes. Every other incident stays pending; an unknown
     /// identifier is a no-op.
     static func resolveCorruptRecovery(
