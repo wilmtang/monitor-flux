@@ -18,7 +18,7 @@ final class HotkeyConflictPresentationTests: XCTestCase {
             message: "Another app already uses this shortcut. Record a different one."
         ))
         XCTAssertEqual(notices[.contrastUp], .init(
-            title: "Shortcut used twice",
+            title: "Duplicate shortcut",
             message: "Also assigned to Built-in brightness down, Warmth warmer. Change one of these shortcuts."
         ))
         XCTAssertEqual(notices[.volumeUp], .init(
@@ -28,6 +28,18 @@ final class HotkeyConflictPresentationTests: XCTestCase {
         XCTAssertEqual(notices.count, 3, "healthy actions get no notice")
     }
 
+    func testThreeWayDuplicateNamesBothPartners() {
+        let notices = HotkeyConflictPresentation.notices(
+            external: [],
+            internalPartners: [.brightnessUp: [.contrastUp, .colorCooler]],
+            invalid: []
+        )
+        XCTAssertEqual(notices[.brightnessUp], .init(
+            title: "Duplicate shortcut",
+            message: "Also assigned to Contrast up, Warmth cooler. Change one of these shortcuts."
+        ))
+    }
+
     func testAnUnsafeBindingOutranksADuplicateWhichOutranksAnExternalClash() {
         let notices = HotkeyConflictPresentation.notices(
             external: [.brightnessUp, .contrastUp],
@@ -35,7 +47,7 @@ final class HotkeyConflictPresentationTests: XCTestCase {
             invalid: [.brightnessUp]
         )
         XCTAssertEqual(notices[.brightnessUp]?.title, "Shortcut disabled")
-        XCTAssertEqual(notices[.contrastUp]?.title, "Shortcut used twice")
+        XCTAssertEqual(notices[.contrastUp]?.title, "Duplicate shortcut")
     }
 
     func testRecorderAndMenuLabelsNameTheirAction() {
@@ -70,11 +82,11 @@ final class HotkeyConflictPresentationTests: XCTestCase {
             "Not set"
         )
         XCTAssertEqual(
-            ShortcutRowAccessibility.recorderValue(isRecording: false, shortcut: keyboard, defaultMedia: nil, conflictTitle: "Shortcut used twice"),
-            "Control-Option-B. Shortcut used twice"
+            ShortcutRowAccessibility.recorderValue(isRecording: false, shortcut: keyboard, defaultMedia: nil, conflictTitle: "Duplicate shortcut"),
+            "Control-Option-B. Duplicate shortcut"
         )
         XCTAssertEqual(
-            ShortcutRowAccessibility.recorderValue(isRecording: true, shortcut: keyboard, defaultMedia: nil, conflictTitle: "Shortcut used twice"),
+            ShortcutRowAccessibility.recorderValue(isRecording: true, shortcut: keyboard, defaultMedia: nil, conflictTitle: "Duplicate shortcut"),
             "Recording. Press a shortcut, or Escape to cancel",
             "a conflict is not announced while recording a replacement"
         )

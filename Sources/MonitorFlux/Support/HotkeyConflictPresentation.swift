@@ -26,9 +26,10 @@ enum HotkeyConflictPresentation {
             )
         }
         for (action, partners) in internalPartners {
+            // "Duplicate", not "used twice": three or more actions can share one combination.
             let labels = partners.map(ShortcutRowAccessibility.actionName).sorted().joined(separator: ", ")
             notices[action] = Notice(
-                title: "Shortcut used twice",
+                title: "Duplicate shortcut",
                 message: "Also assigned to \(labels). Change one of these shortcuts."
             )
         }
