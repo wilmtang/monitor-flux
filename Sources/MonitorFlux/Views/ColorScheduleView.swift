@@ -622,7 +622,7 @@ struct ColorScheduleView: View {
                     onDecrement: { commitTimeEdit(phase, rawMinute: minute - 15) })
                 .labelsHidden()
                 .disabled(locked)
-                .accessibilityLabel(ScheduleTimeAccessibility.label(title: title))
+                .accessibilityLabel(ScheduleTimeAccessibility.label(for: phase))
                 .accessibilityValue(ScheduleTimeAccessibility.value(minute: minute, locked: locked))
         }
         .fixedSize()

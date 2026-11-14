@@ -8,9 +8,9 @@ import XCTest
 /// F-17: the time steppers name their phase and speak the time the row displays.
 final class ScheduleTimeAccessibilityTests: XCTestCase {
     func testLabelNamesThePhaseRow() {
-        XCTAssertEqual(ScheduleTimeAccessibility.label(title: "Wake"), "Wake time")
-        XCTAssertEqual(ScheduleTimeAccessibility.label(title: "Sunset"), "Sunset time")
-        XCTAssertEqual(ScheduleTimeAccessibility.label(title: "Bedtime"), "Bedtime")
+        XCTAssertEqual(ScheduleTimeAccessibility.label(for: .daytime), "Wake time")
+        XCTAssertEqual(ScheduleTimeAccessibility.label(for: .sunset), "Sunset time")
+        XCTAssertEqual(ScheduleTimeAccessibility.label(for: .bedtime), "Bedtime")
     }
 
     func testValueIsTheDisplayedTimeAndSaysWhenTheSunSetsIt() {

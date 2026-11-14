@@ -9,9 +9,14 @@ import Foundation
 /// and the time it shows — the effective, solar-resolved one while following the sun, where
 /// Sunset and Bedtime are derived and their steppers locked.
 enum ScheduleTimeAccessibility {
-    /// "Wake time", "Sunset time" — but "Bedtime", which already says it.
-    static func label(title: String) -> String {
-        title.lowercased().hasSuffix("time") ? title : "\(title) time"
+    /// The stepper's name. The daytime row edits the wake input, so it's "Wake time"; "Bedtime"
+    /// already says it's a time.
+    static func label(for phase: ColorPhase) -> String {
+        switch phase {
+        case .daytime: "Wake time"
+        case .sunset: "Sunset time"
+        case .bedtime: "Bedtime"
+        }
     }
 
     static func value(minute: Int, locked: Bool) -> String {
