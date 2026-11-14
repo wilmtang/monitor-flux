@@ -161,12 +161,12 @@ struct SettingsView: View {
             // second copy on the same screen read as two different actions.
             Section("Backup") {
                 if store.corruptPreferencesRecovery != nil {
-                    // True both right after the failed load (defaults in use) and after an import
-                    // resolved a newer copy (imported settings in use): say "current", not "defaults".
+                    // The defaults fact is stated as history, so it stays true for every incident
+                    // and after an import resolved a newer copy; the action says "current settings".
                     let copies = store.corruptPreferencesRecoveries.count
                     WarningCard(
                         title: "MonitorFlux could not read your saved settings",
-                        message: "Your current settings are in use. Export the unreadable copy to recover it, or discard it."
+                        message: "MonitorFlux started from defaults because the saved settings were unreadable. Export the unreadable copy to recover it, or keep your current settings."
                             + (copies > 1 ? " \(copies) unreadable copies are saved. The next appears after this one." : ""),
                         onClose: nil
                     ) {
@@ -181,7 +181,7 @@ struct SettingsView: View {
                         }
                     }
                     .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Saved settings could not be read. Current settings are in use. Export Original Settings or Keep Current Settings.")
+                    .accessibilityLabel("Saved settings could not be read, so MonitorFlux started from defaults. Export Original Settings or Keep Current Settings.")
                 }
 
                 Button {
