@@ -15,9 +15,18 @@ These hold across every feature below. Breaking one is a bug, not a trade-off.
   Night Shift / f.lux should drive it). Captured baselines are owned by stable physical identity
   plus the active ICC-profile fingerprint, never recyclable `CGDirectDisplayID` alone. The quit
   restore is gated on a successful adjustment/baseline journal, so a pure DDC session never stomps
-  another color app's tables. Restoring ends that session, so turning Warmth Off and later
-  quitting cannot reset tables another gamma app wrote in the meantime; re-enabling starts a
-  fresh clean-baseline session.
+  another color app's tables. A session ends only when no restore is still owed: no active or
+  failed baseline and no parked mirror-child baseline. Turning Warmth Off with everything restored
+  ends it, so quitting later cannot reset tables another gamma app wrote in the meantime, and
+  re-enabling starts a fresh clean-baseline session (one ColorSync reset before capture). While a
+  restore is still owed the session stays open and re-enabling skips that reset: the reset is not
+  verified per display, so it must never discard a pending restore. A parked obligation released
+  by an ownership rebind (the child disconnects or changes profile) ends the session too.
+- **Mirror children are never written.** A mirrored child's baseline is parked by physical/profile
+  owner. A neutral apply keeps it parked and restores it once the child is writable again (so
+  unmirroring never recaptures an already-adjusted table). The terminal restore at quit
+  (`restoreIfWritten`) releases parked children instead: they have no writable route, and quit
+  issues no global reset.
 - **Display reconfiguration is a write barrier.** The first wake/reconfiguration callback enters
   a settling generation immediately. DDC routes invalidate, automatic and direct gamma/DDC/
   backlight/shade gateways stop, and an already-entered DDC call must quiesce before the settled
@@ -25,12 +34,24 @@ These hold across every feature below. Breaking one is a bug, not a trade-off.
   persistent live key, and control. The executor is globally serial, retains only the latest
   pending value per key, gives unrelated keys fair turns, and enforces the 45 ms per-key start
   interval; stale completions never update accepted/failure state.
-  After settlement, gamma is read back every 500 ms for at most 10 seconds, catching late
-  color-table resets and retrying initial read/write failures without waiting for the minute
-  timer. Only displays with changed tables lose their applied cache; clean monitors are never
-  rewritten by a check, and captured calibration baselines are preserved. New reconfiguration,
-  sleep, explicit color restore, and quit cancel the recovery window. These short-lived checks
-  do not advance the persistent gamma-conflict streak.
+  An explicit refresh (the Refresh button, settings import/reset) that arrives during a pending
+  400 ms / 1.5 s quiet period joins that pass instead of settling early; outside one it settles
+  at once.
+  After settlement, while some output is desired (`mayWriteGamma`), gamma is read back every
+  500 ms for at most 10 seconds, catching late color-table resets and retrying initial read/write
+  failures without waiting for the minute timer. Only displays with changed tables lose their
+  applied cache; clean monitors are never rewritten by a check, and captured calibration
+  baselines are preserved. New reconfiguration, sleep, and quit cancel this window. These
+  short-lived checks do not advance the persistent gamma-conflict streak.
+- **Failed restores get their own bounded retry.** A restore write that fails stays owed
+  (`GammaTemperatureService.pendingRestoreOwners`: failed owners still at a writable route; a
+  healthy active session is never pending). The store then runs a separate episode
+  (`gammaRestoreRetry`, 500 ms checks, fixed 10 s deadline) that also runs while Warmth is Off and
+  output is neutral, because restoring *is* the write. It is armed only by a newly failing owner,
+  a settled topology refresh with a restore still owed, or pressing **Turn off warmth & reset
+  colors** again; its own ticks and the minute timer never restart the deadline. Each tick rebinds
+  ownership first, so a changed profile's old baseline is never written. Success, a topology
+  change, and quit cancel it. After it expires, the minute timer keeps retrying as before.
 - **Never fully black from the everyday controls.** The unified Brightness slider and the bare
   media keys bottom out at a readable floor (gamma 15%, AirPlay shade 85% cap). Full black is
   only reachable via the per-display Advanced **Allow dimming to black** opt-in.

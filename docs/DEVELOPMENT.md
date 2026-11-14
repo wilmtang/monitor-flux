@@ -17,14 +17,23 @@ It's one launch-time environment variable, read once in `AppStore.init` and neve
 MONITORFLUX_SAFE_MODE=1
 ```
 
-Every hardware-writing path in `AppStore` is guarded on `safeMode` — `reconcileColor` (gamma),
-`runDDCCommand` (brightness/contrast), `applyVolume`, `setNativeBrightness`,
+Every hardware-writing path in `AppStore` is guarded on `safeMode` — `reconcileColor` (gamma;
+see the test seam below), `runDDCCommand` (brightness/contrast), `applyVolume`, `setNativeBrightness`,
 Follow built-in brightness (offsets still tracked, no external writes), `reconcileShades`
 (AirPlay overlays), and the media-key `CGEventTap` (not started). What still
 runs: all windows/controls, preferences load/save, the display list + hotplug, location/solar
 scheduling, and the *computation* of the scheduled temperature (`currentTemperature` updates so
 the UI shows the warmth it would apply — it just isn't written). Backlight *reads*
 (`DisplayServicesGetBrightness`) still happen; reads have no side effects.
+
+**Test seam (unit tests only).** `AppStore.init` accepts an injected `gammaService`, and with
+`allowsSafeModeGammaIO: true` `reconcileColor` drives it even in safe mode, so store tests can
+count LUT writes. The injected service **must** be built with fake `GammaTableIO`: one built with
+the default `.system` I/O would write real gamma. The flag is ignored without an injected
+service, so production cannot opt in, and every other writer stays safe-mode gated.
+`withSafeAppStore(gammaService:)` sets it; it also accepts `gammaRestoreRetry` and
+`displayRefreshSleep` to drive the restore-retry window and topology quiet periods without real
+timers.
 
 The dev scripts set it for you:
 
