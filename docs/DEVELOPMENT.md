@@ -108,7 +108,8 @@ MONITORFLUX_OPEN_MAIN=1`.
 | `MONITORFLUX_SHORTCUT_WARNING_DEMO` | `unsafe` / `internal` / `external` | seed the Keyboard pane's unsafe-import warning or an internal/external recorder conflict; in-memory only |
 | `MONITORFLUX_APPEARANCE` | `light` / `dark` | force a snapshot fixture appearance without changing the Mac's setting; in-memory only |
 | `MONITORFLUX_LOCATION_RECOVERY_DEMO` | `1` | seed the persistent invalid-location recovery warning in Follow-sunset; in-memory only |
-| `MONITORFLUX_CORRUPT_PREFERENCES_DEMO` | `1` | seed the corrupt-settings recovery warning in General ▸ Backup; pair with `MONITORFLUX_SCROLL_TO=backup`; in-memory only |
+| `MONITORFLUX_CORRUPT_PREFERENCES_DEMO` | `1` / `2` | seed one (or two) corrupt-settings recovery incidents in General ▸ Backup; pair with `MONITORFLUX_SCROLL_TO=backup`; in-memory only |
+| `MONITORFLUX_GAMMA_CONFLICT_DEMO` | `unknown` / `app` | safe mode only: hold a detected gamma conflict with an unknown writer (or "f.lux") for the Diagnostics row and conflict banner; in-memory only |
 | `MONITORFLUX_POPUP_SCROLL_TO_LAST` | `1` | scroll the popup card viewport to the last display for reachability captures; pair with `MONITORFLUX_OPEN_POPUP=1` |
 | `MONITORFLUX_NATIVE_BRIGHTNESS_FAILURE_DEMO` | `read` or `unread` | seed the built-in backlight failure card without calling DisplayServices; in-memory only |
 | `MONITORFLUX_DDC_FAILURE_DEMO` | `brightness`, `contrast`, or `volume` | seed a scoped external-display write failure without calling DDC; pair with fake displays |

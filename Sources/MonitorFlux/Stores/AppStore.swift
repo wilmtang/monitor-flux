@@ -145,6 +145,9 @@ final class AppStore: ObservableObject {
     /// AppKit frame autosave, which otherwise writes around this store.
     let persistenceSuppressed: Bool
     private let shortcutWarningDemo: String?
+    /// Safe-mode-only `MONITORFLUX_GAMMA_CONFLICT_DEMO` fixture: the known app names to report
+    /// (empty = unknown writer). Never set outside safe mode, so it can't mask real detection.
+    private var gammaConflictDemo: [String]?
 
     let locationService = LocationService()
     let keyboardService = KeyboardControlService()
@@ -268,11 +271,19 @@ final class AppStore: ObservableObject {
         preferences = preferencesLoad.preferences.normalized()
         corruptPreferencesRecoveries = preferencesLoad.corruptRecovery == nil
             ? [] : PreferencesStore.pendingCorruptRecoveries()
-        if environment["MONITORFLUX_CORRUPT_PREFERENCES_DEMO"] == "1" {
-            corruptPreferencesRecoveries = [PreferencesStore.CorruptRecovery(
-                identifier: "safe-mode-demo",
-                data: Data("{ invalid safe-mode fixture".utf8)
-            )]
+        // `1` seeds one in-memory incident; `2` seeds two, to show the multi-copy sentence.
+        if let demo = environment["MONITORFLUX_CORRUPT_PREFERENCES_DEMO"], let count = Int(demo), count > 0 {
+            corruptPreferencesRecoveries = (1...min(count, 2)).map { index in
+                PreferencesStore.CorruptRecovery(
+                    identifier: "safe-mode-demo-\(index)",
+                    data: Data("{ invalid safe-mode fixture \(index)".utf8)
+                )
+            }
+        }
+        if safeMode, let demo = environment["MONITORFLUX_GAMMA_CONFLICT_DEMO"] {
+            gammaConflictDemo = demo == "app" ? ["f.lux"] : []
+            gammaConflictDetected = true
+            gammaConflictApps = gammaConflictDemo ?? []
         }
         if environment["MONITORFLUX_LOCATION_RECOVERY_DEMO"] == "1" {
             preferences.scheduleSource = .solar
@@ -2360,6 +2371,9 @@ final class AppStore: ObservableObject {
     /// wasteful at slider-drag frequency. Must run *before* `gammaService.apply` re-asserts our table
     /// (which would mask the foreign change). A freshly-detected conflict un-dismisses the banner.
     private func refreshGammaConflictState() {
+        if gammaConflictDemo != nil {
+            return // safe-mode fixture: hold the seeded state
+        }
         guard !safeMode, !topologyIsSettling, preferences.mayWriteGamma else {
             gammaConflictStreak = 0
             gammaConflictDetected = false
