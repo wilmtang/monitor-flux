@@ -197,6 +197,8 @@ final class AppStore: ObservableObject {
     /// True from `scheduleDisplayRefresh` until its debounced pass runs (or termination cancels
     /// it). While set, an explicit `refreshDisplays()` joins the pending pass and its deadline.
     private var scheduledRefreshPending = false
+    /// The quiet-period wait in `scheduleDisplayRefresh`; injectable so tests control deadlines.
+    private let displayRefreshSleep: @MainActor (Duration) async throws -> Void
     /// While set, preference changes skip their immediate gamma/shade reconcile; the owner of
     /// the deferral commits one final reconcile afterwards (see `finishTopologyRefresh`).
     private var colorOutputDeferred = false
@@ -234,13 +236,16 @@ final class AppStore: ObservableObject {
     ///     safe mode. Only for tests whose injected service uses **fake** `GammaTableIO`: passing
     ///     a service built with the default `.system` I/O here would write real gamma in safe mode.
     ///     Ignored when `gammaService` is nil, so production can never opt in.
+    ///   - displayRefreshSleep: test seam for the 400 ms / 1.5 s topology quiet period.
     init(
         nativeBrightnessBackend: any NativeBrightnessControlling = NativeBrightnessBackend(),
         ddcWriteScheduler: DDCWriteScheduler? = nil,
         gammaService: GammaTemperatureService? = nil,
         gammaRestoreRetry: GammaRecoveryScheduler? = nil,
-        allowsSafeModeGammaIO: Bool = false
+        allowsSafeModeGammaIO: Bool = false,
+        displayRefreshSleep: (@MainActor (Duration) async throws -> Void)? = nil
     ) {
+        self.displayRefreshSleep = displayRefreshSleep ?? { try await Task.sleep(for: $0) }
         self.nativeBrightnessBackend = nativeBrightnessBackend
         self.ddcWriteScheduler = ddcWriteScheduler ?? DDCWriteScheduler()
         self.gammaService = gammaService ?? GammaTemperatureService()
@@ -505,8 +510,9 @@ final class AppStore: ObservableObject {
         scheduledRefreshPending = true
         let generation = displayRefreshGeneration
         let delay = wakeRefreshPending ? Duration.milliseconds(1_500) : .milliseconds(400)
+        let sleep = displayRefreshSleep
         Task { @MainActor in
-            try? await Task.sleep(for: delay)
+            try? await sleep(delay)
             guard self.displayRefreshGeneration == generation else {
                 return
             }
