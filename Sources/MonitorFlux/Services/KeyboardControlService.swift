@@ -48,7 +48,8 @@ enum MediaKey {
 /// plain `CFMachPort` in for the tap — ordinary tests must never create a real event tap.
 struct MediaKeyTapIO {
     var isTrusted: () -> Bool
-    /// Create the (not yet enabled) tap, delivering events with `userInfo` as the refcon.
+    /// Create the tap (CoreGraphics normally creates it enabled; `start()` enables it explicitly
+    /// once its source is scheduled), delivering events with `userInfo` as the refcon.
     var createTap: (_ userInfo: UnsafeMutableRawPointer) -> CFMachPort?
     var setEnabled: (CFMachPort, Bool) -> Void
     var isEnabled: (CFMachPort) -> Bool
@@ -187,9 +188,14 @@ final class KeyboardControlService {
         }
 
         let context = Unmanaged.passRetained(MediaKeyTapRelay(self))
-        guard let tap = io.createTap(context.toOpaque()),
-              let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        else {
+        guard let tap = io.createTap(context.toOpaque()) else {
+            context.release()
+            return false
+        }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            // Same order as `tearDown`: no callback can use the refcon once it's released.
+            io.setEnabled(tap, false)
+            CFMachPortInvalidate(tap)
             context.release()
             return false
         }

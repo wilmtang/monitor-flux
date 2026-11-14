@@ -1488,7 +1488,7 @@ final class AppStore: ObservableObject {
         }
 
         refreshHotKeys()
-        if !safeMode {
+        if !safeMode, !preparedForTermination {
             if preferences.keyboardControlEnabled {
                 keyboardStatus = keyboardService.start() ? "Active" : "Needs Accessibility permission"
             } else {
@@ -1721,6 +1721,10 @@ final class AppStore: ObservableObject {
             keyboardStatus = "Off (safe mode)"
             return
         }
+        // The tap was released for termination; it must stay down.
+        guard !preparedForTermination else {
+            return
+        }
         if isEnabled {
             if keyboardService.start() {
                 keyboardStatus = "Active"
@@ -1840,7 +1844,7 @@ final class AppStore: ObservableObject {
             }
             return
         }
-        guard preferences.keyboardControlEnabled, !safeMode else {
+        guard preferences.keyboardControlEnabled, !safeMode, !preparedForTermination else {
             return
         }
         let status = keyboardService.start() ? "Active" : "Needs Accessibility permission"
