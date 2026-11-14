@@ -67,9 +67,12 @@ struct FluxCurveEditor: View {
             let size = proxy.size
             ZStack {
                 Canvas { context, canvasSize in
+                    // One curve path and one set of resolved phase colors per render, shared by
+                    // the fill and the stroke (both used to rebuild them).
+                    let curve = temperaturePath(size: canvasSize)
                     drawGrid(in: &context, size: canvasSize)
-                    drawTemperatureFill(in: &context, size: canvasSize)
-                    drawTemperatureCurve(in: &context, size: canvasSize)
+                    drawTemperatureFill(in: &context, size: canvasSize, curve: curve, palette: resolvedFillPalette())
+                    drawTemperatureCurve(in: &context, size: canvasSize, curve: curve)
                 }
 
                 if let wakeTickMinute {
@@ -129,8 +132,13 @@ struct FluxCurveEditor: View {
     /// color to the next exactly as the curve's warmth does. The horizontal hue runs as a gradient
     /// across the whole area (blended per 10-min sample via `scheduledPhaseMix`), and a top-down
     /// alpha mask gives the band its area-chart falloff (stronger at the curve, fainter at the floor).
-    private func drawTemperatureFill(in context: inout GraphicsContext, size: CGSize) {
-        var area = temperaturePath(size: size)
+    private func drawTemperatureFill(
+        in context: inout GraphicsContext,
+        size: CGSize,
+        curve: Path,
+        palette: [ColorPhase: Color.Resolved]
+    ) {
+        var area = curve
         area.addLine(to: CGPoint(x: size.width, y: size.height))
         area.addLine(to: CGPoint(x: 0, y: size.height))
         area.closeSubpath()
@@ -139,7 +147,7 @@ struct FluxCurveEditor: View {
             let minute = step * fillStep
             let mix = ColorSchedule.scheduledPhaseMix(schedule: schedule, minuteOfDay: minute)
             return Gradient.Stop(
-                color: blendedFillColor(from: mix.from, to: mix.to, progress: mix.progress),
+                color: blendedFillColor(from: mix.from, to: mix.to, progress: mix.progress, palette: palette),
                 location: Double(minute) / 1440.0
             )
         }
@@ -181,12 +189,25 @@ struct FluxCurveEditor: View {
         }
     }
 
-    /// The two phases' fill colors mixed by `progress`, resolved to concrete sRGB against the
-    /// current appearance so it's stable inside `Canvas`. `progress == 1` (or from == to) is the
-    /// settled phase color; a value in between is a point in that phase's fade.
-    private func blendedFillColor(from: ColorPhase, to: ColorPhase, progress: Double) -> Color {
-        let a = fillColor(for: from).resolve(in: environment)
-        let b = fillColor(for: to).resolve(in: environment)
+    /// The three phase fill colors resolved to concrete sRGB against the current appearance, so
+    /// they're stable inside `Canvas`. Built once per render — never cached across renders, so an
+    /// appearance change is always picked up.
+    private func resolvedFillPalette() -> [ColorPhase: Color.Resolved] {
+        Dictionary(uniqueKeysWithValues: ColorPhase.allCases.map { phase in
+            (phase, fillColor(for: phase).resolve(in: environment))
+        })
+    }
+
+    /// The two phases' resolved fill colors mixed by `progress`. `progress == 1` (or from == to)
+    /// is the settled phase color; a value in between is a point in that phase's fade.
+    private func blendedFillColor(
+        from: ColorPhase,
+        to: ColorPhase,
+        progress: Double,
+        palette: [ColorPhase: Color.Resolved]
+    ) -> Color {
+        let a = palette[from] ?? fillColor(for: from).resolve(in: environment)
+        let b = palette[to] ?? fillColor(for: to).resolve(in: environment)
         let t = Float(progress.clamped(to: 0...1))
         return Color(
             .sRGB,
@@ -196,8 +217,7 @@ struct FluxCurveEditor: View {
         )
     }
 
-    private func drawTemperatureCurve(in context: inout GraphicsContext, size: CGSize) {
-        let curve = temperaturePath(size: size)
+    private func drawTemperatureCurve(in context: inout GraphicsContext, size: CGSize, curve: Path) {
         context.stroke(curve, with: .color(.phaseSunset.opacity(0.85)), lineWidth: 2.5)
 
         // A neutral ground line under the bands — the fill's phase colors carry the palette now, so

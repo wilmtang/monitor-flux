@@ -42,9 +42,11 @@ struct HardwareScheduleChart: View {
             let size = proxy.size
             ZStack {
                 Canvas { context, canvasSize in
+                    // One curve path per render, shared by the fill and the stroke.
+                    let curve = valuePath(size: canvasSize)
                     drawGrid(in: &context, size: canvasSize)
-                    drawFill(in: &context, size: canvasSize)
-                    drawCurve(in: &context, size: canvasSize)
+                    drawFill(in: &context, size: canvasSize, curve: curve)
+                    drawCurve(in: &context, curve: curve)
                 }
 
                 SchedulePreviewMarkers(
@@ -80,8 +82,8 @@ struct HardwareScheduleChart: View {
         context.stroke(grid, with: .color(.white.opacity(0.42)), lineWidth: 1)
     }
 
-    private func drawFill(in context: inout GraphicsContext, size: CGSize) {
-        var area = valuePath(size: size)
+    private func drawFill(in context: inout GraphicsContext, size: CGSize, curve: Path) {
+        var area = curve
         area.addLine(to: CGPoint(x: size.width, y: size.height))
         area.addLine(to: CGPoint(x: 0, y: size.height))
         area.closeSubpath()
@@ -94,8 +96,7 @@ struct HardwareScheduleChart: View {
         ))
     }
 
-    private func drawCurve(in context: inout GraphicsContext, size: CGSize) {
-        let curve = valuePath(size: size)
+    private func drawCurve(in context: inout GraphicsContext, curve: Path) {
         context.stroke(curve, with: .color(accent.opacity(0.9)), lineWidth: 2.5)
     }
 
