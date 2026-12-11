@@ -18,6 +18,8 @@ enum SolarCalculator {
 
     /// Standard altitude of the sun's center at sunrise/sunset (accounts for refraction).
     private static let sunriseZenith = -0.833
+    private static let unixEpoch = 2440587.5
+    private static let j2000Epoch = 2451545.0
 
     static func times(
         latitude: Double,
@@ -43,23 +45,19 @@ enum SolarCalculator {
     ) -> Times {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = locationTimeZone
-        let components = calendar.dateComponents([.year, .month, .day], from: date)
-        guard let year = components.year,
-              let month = components.month,
-              let day = components.day
-        else {
+        guard let localNoon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date) else {
             return Times(sunriseMinutes: nil, sunsetMinutes: nil, sunrise: nil, sunset: nil)
         }
 
         let degToRad = Double.pi / 180.0
         let radToDeg = 180.0 / Double.pi
 
-        // Days since the J2000.0 epoch.
-        let n = Double(julianDayNumber(year: year, month: month, day: day)) - 2451545.0 + 0.0008
-
-        // Mean solar time. Western (negative) longitudes reach solar noon later in UTC,
-        // so subtracting an east-positive longitude advances the transit accordingly.
-        let meanSolarTime = n - longitude / 360.0
+        // Choose the mean solar transit nearest local civil noon. The time zone can put a place on
+        // the opposite side of the date line from its longitude. Sunrise and sunset can still
+        // fall on different civil dates, so anchor the transit rather than either event.
+        let localNoonDays = localNoon.timeIntervalSince1970 / 86_400 + (unixEpoch - j2000Epoch)
+        let longitudeDays = longitude / 360.0
+        let meanSolarTime = (localNoonDays + longitudeDays).rounded() + 0.0008 - longitudeDays
 
         let solarMeanAnomaly = normalizeDegrees(357.5291 + 0.98560028 * meanSolarTime)
         let anomalyRad = solarMeanAnomaly * degToRad
@@ -72,7 +70,7 @@ enum SolarCalculator {
         let eclipticLongitude = normalizeDegrees(solarMeanAnomaly + center + 180.0 + 102.9372)
         let eclipticRad = eclipticLongitude * degToRad
 
-        let solarTransit = 2451545.0
+        let solarTransit = j2000Epoch
             + meanSolarTime
             + 0.0053 * sin(anomalyRad)
             - 0.0069 * sin(2 * eclipticRad)
@@ -109,7 +107,7 @@ enum SolarCalculator {
     }
 
     private static func absoluteDate(julianDate: Double) -> Date {
-        let unix = (julianDate - 2440587.5) * 86400.0
+        let unix = (julianDate - unixEpoch) * 86_400
         return Date(timeIntervalSince1970: unix)
     }
 
@@ -117,19 +115,6 @@ enum SolarCalculator {
         let components = calendar.dateComponents([.hour, .minute], from: date)
         let minutes = (components.hour ?? 0) * 60 + (components.minute ?? 0)
         return ((minutes % 1440) + 1440) % 1440
-    }
-
-    private static func julianDayNumber(year: Int, month: Int, day: Int) -> Int {
-        let a = (14 - month) / 12
-        let y = year + 4800 - a
-        let m = month + 12 * a - 3
-        return day
-            + (153 * m + 2) / 5
-            + 365 * y
-            + y / 4
-            - y / 100
-            + y / 400
-            - 32045
     }
 
     private static func normalizeDegrees(_ value: Double) -> Double {

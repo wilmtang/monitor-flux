@@ -74,11 +74,12 @@ final class LocationZoneTests: XCTestCase {
     }
 
     func testSolarDaySelectionFollowsTheSameZoneAsTheHint() {
-        // 2026-03-20 20:00 UTC is already the 21st in Tokyo but still the 20th in Los Angeles, so
-        // the zone choice selects a different solar day (sunrise/sunset move ~1 min/day here).
+        // At 12:00 UTC Tokyo's March 20 solar transit has passed, while Los Angeles is
+        // still starting its March 20. The next Tokyo transit falls that evening on the
+        // Los Angeles clock, so falling back to that zone selects a different solar day.
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone("America/Los_Angeles")
-        let date = utc(2026, 3, 20, 20)
+        let date = utc(2026, 3, 20, 12)
         let tokyoDay = ColorSchedule.resolved(preferences: solarPreferences(zoneID: "Asia/Tokyo"),
                                               date: date, calendar: calendar)
         let outputDay = ColorSchedule.resolved(preferences: solarPreferences(zoneID: "America/Los_Angeles"),

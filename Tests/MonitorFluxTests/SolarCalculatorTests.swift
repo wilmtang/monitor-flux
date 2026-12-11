@@ -102,6 +102,33 @@ final class SolarCalculatorTests: XCTestCase {
         }
     }
 
+    func testApiaUsesTheRequestedCivilDateAcrossTheDateLine() throws {
+        let apia = try XCTUnwrap(TimeZone(identifier: "Pacific/Apia"))
+        let losAngeles = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        // Noon March 7 UTC is March 8 in Apia. Its March 8 sunset still falls before
+        // Los Angeles changes clocks, while the next day's sunset falls after the change.
+        let date = utcDate(2026, 3, 7)
+        let times = SolarCalculator.times(
+            latitude: -13.83, longitude: -171.75, date: date,
+            locationTimeZone: apia, outputTimeZone: losAngeles
+        )
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = apia
+        XCTAssertTrue(calendar.isDate(try XCTUnwrap(times.sunrise), inSameDayAs: date))
+        XCTAssertTrue(calendar.isDate(try XCTUnwrap(times.sunset), inSameDayAs: date))
+        XCTAssertEqual(Double(try XCTUnwrap(times.sunsetMinutes)), 21 * 60 + 47, accuracy: 5)
+    }
+
+    func testAleutianTransitCanUseTheFollowingJulianDay() throws {
+        let adak = try XCTUnwrap(TimeZone(identifier: "America/Adak"))
+        let date = utcDate(2026, 3, 20)
+        let times = SolarCalculator.times(latitude: 52.9, longitude: 173.2, date: date, timeZone: adak)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = adak
+        XCTAssertTrue(calendar.isDate(try XCTUnwrap(times.sunrise), inSameDayAs: date))
+        XCTAssertTrue(calendar.isDate(try XCTUnwrap(times.sunset), inSameDayAs: date))
+    }
+
     func testPolarSummerHasNoSunset() {
         let utc = TimeZone(identifier: "UTC")!
         let times = SolarCalculator.times(latitude: 78, longitude: 15, date: utcDate(2023, 6, 21), timeZone: utc)
