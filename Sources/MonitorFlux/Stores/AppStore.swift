@@ -206,6 +206,8 @@ final class AppStore: ObservableObject {
     /// True from `scheduleDisplayRefresh` until its debounced pass runs (or termination cancels
     /// it). While set, an explicit `refreshDisplays()` joins the pending pass and its deadline.
     private var scheduledRefreshPending = false
+    private enum DisplaySleepSource { case system, screens }
+    private var displaySleepSources: Set<DisplaySleepSource> = []
     /// The quiet-period wait in `scheduleDisplayRefresh`; injectable so tests control deadlines.
     private let displayRefreshSleep: @MainActor (Duration) async throws -> Void
     /// While set, preference changes skip their immediate gamma/shade reconcile; the owner of
@@ -400,33 +402,26 @@ final class AppStore: ObservableObject {
         // displays disappear, then keep the barrier held until the settled wake reconcile.
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.beginTopologySettlement() }
+            .sink { [weak self] _ in self?.displaysWillSleep(.system) }
             .store(in: &cancellables)
 
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.beginTopologySettlement() }
+            .sink { [weak self] _ in self?.displaysWillSleep(.screens) }
             .store(in: &cancellables)
 
         // System wake refreshes the native-backlight cache immediately, then lets WindowServer's
         // display/profile changes settle before reading or writing gamma and scheduled hardware.
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                guard let self else { return }
-                AppLog.schedule.notice("Woke from sleep; settling color and schedule")
-                self.refreshNativeBrightness()
-                self.scheduleDisplayRefresh(afterWake: true)
-            }
+            .sink { [weak self] _ in self?.displaysDidWake(.system) }
             .store(in: &cancellables)
 
         // Unlike didWakeNotification, this also covers display-only wake. It may accompany a
         // system wake too; scheduling again just restarts the same quiet period.
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidWakeNotification)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.scheduleDisplayRefresh(afterWake: true)
-            }
+            .sink { [weak self] _ in self?.displaysDidWake(.screens) }
             .store(in: &cancellables)
 
         // Traveling: a system timezone change invalidates the local-clock schedule math (and
@@ -516,11 +511,37 @@ final class AppStore: ObservableObject {
         )
     }
 
+    private func displaysWillSleep(_ source: DisplaySleepSource) {
+        guard !preparedForTermination else { return }
+        displaySleepSources.insert(source)
+        cancelScheduledDisplayRefresh()
+        beginTopologySettlement()
+    }
+
+    private func displaysDidWake(_ source: DisplaySleepSource) {
+        guard !preparedForTermination else { return }
+        displaySleepSources.remove(source)
+        guard displaySleepSources.isEmpty else { return }
+        if source == .system {
+            AppLog.schedule.notice("Woke from sleep; settling color and schedule")
+            refreshNativeBrightness()
+        }
+        scheduleDisplayRefresh(afterWake: true)
+    }
+
+    private func cancelScheduledDisplayRefresh() {
+        displayRefreshGeneration += 1
+        scheduledRefreshPending = false
+        wakeRefreshPending = false
+    }
+
     /// macOS fires several reconfiguration callbacks for one hotplug or wake (begin/end, plus
     /// one per display). Debounce so the display list rebuilds once after the layout settles.
     /// A callback during wake must extend, never shorten, the longer wake quiet period.
     func scheduleDisplayRefresh(afterWake: Bool = false) {
+        guard !preparedForTermination else { return }
         beginTopologySettlement()
+        guard displaySleepSources.isEmpty else { return }
         if afterWake {
             wakeRefreshPending = true
             if !gammaConflictDetected {
@@ -743,7 +764,8 @@ final class AppStore: ObservableObject {
     /// pass instead: running here would let this pass's idle completion open the barrier before
     /// the outstanding 400 ms / 1.5 s deadline, while the queued pass still runs again later.
     func refreshDisplays() {
-        guard !scheduledRefreshPending else {
+        guard !preparedForTermination else { return }
+        guard displaySleepSources.isEmpty, !scheduledRefreshPending else {
             beginTopologySettlement()
             discardSchedulePreview()
             return
@@ -754,7 +776,7 @@ final class AppStore: ObservableObject {
     /// The one inventory pass that may own the newest refresh revision and, once DDC quiesces,
     /// open the barrier. Only reached when no scheduled quiet period is outstanding.
     private func runSettledInventoryPass() {
-        guard !preparedForTermination else { return }
+        guard !preparedForTermination, displaySleepSources.isEmpty else { return }
         beginTopologySettlement()
         let refreshRevision = topologyRefreshRevision
         // A display change (or the Refresh button) ends any schedule preview, so the user isn't
@@ -2260,8 +2282,7 @@ final class AppStore: ObservableObject {
         timer?.invalidate()
         cancelScheduledColorUpdate()
         followTimer?.invalidate()
-        displayRefreshGeneration += 1
-        scheduledRefreshPending = false
+        cancelScheduledDisplayRefresh()
         preparedForTermination = true
         topologyRefreshRevision += 1
         topologyIsSettling = true

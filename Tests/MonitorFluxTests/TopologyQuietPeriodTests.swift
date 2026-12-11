@@ -2,6 +2,7 @@
 // Copyright (C) 2026 wilmtang. Part of MonitorFlux, free software under the GNU
 // Affero General Public License v3.0 or later. See LICENSE. No warranty.
 
+import AppKit
 import CoreGraphics
 import Foundation
 import XCTest
@@ -108,6 +109,63 @@ final class TopologyQuietPeriodTests: XCTestCase {
             store.refreshDisplays()
             XCTAssertFalse(store.topologyIsSettling)
             XCTAssertEqual(sleeper.requested.count, 1)
+        }
+    }
+
+    func testSleepRevokesAnAlreadyScheduledRefreshAndBlocksNewRefreshes() {
+        let sleeper = HeldRefreshSleeper()
+        let scheduler = DDCWriteScheduler(interval: 0)
+        let notifications = NSWorkspace.shared.notificationCenter
+        withSafeAppStore(scheduler: scheduler, displayRefreshSleep: sleeper.sleep) { store in
+            store.scheduleDisplayRefresh()
+            spin(until: { sleeper.requested == [.milliseconds(400)] })
+            notifications.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+            drainMainQueue()
+
+            sleeper.fire(0)
+            drainMainQueue()
+            XCTAssertTrue(store.topologyIsSettling, "an old deadline must not reopen the barrier during sleep")
+            store.refreshDisplays()
+            store.scheduleDisplayRefresh()
+            drainMainQueue()
+            XCTAssertTrue(store.topologyIsSettling)
+            XCTAssertEqual(sleeper.requested.count, 1)
+            assertDDCFenced(scheduler)
+
+            notifications.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+            spin(until: { sleeper.requested.count == 2 })
+            XCTAssertEqual(sleeper.requested.last, .milliseconds(1_500))
+            sleeper.fire(1)
+            spin(until: { !store.topologyIsSettling })
+            store.prepareForTermination()
+        }
+    }
+
+    func testSystemAndDisplaySleepEachRequireTheirWake() {
+        let wakes: [Notification.Name] = [
+            NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+        ]
+        let notifications = NSWorkspace.shared.notificationCenter
+        for firstWake in wakes {
+            let sleeper = HeldRefreshSleeper()
+            withSafeAppStore(displayRefreshSleep: sleeper.sleep) { store in
+                notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+                notifications.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+                spin(until: { store.topologyIsSettling })
+
+                notifications.post(name: firstWake, object: nil)
+                store.refreshDisplays()
+                drainMainQueue()
+                XCTAssertTrue(store.topologyIsSettling)
+                XCTAssertTrue(sleeper.requested.isEmpty)
+
+                let finalWake = wakes.first { $0 != firstWake }!
+                notifications.post(name: finalWake, object: nil)
+                spin(until: { sleeper.requested == [.milliseconds(1_500)] })
+                sleeper.fire(0)
+                spin(until: { !store.topologyIsSettling })
+                store.prepareForTermination()
+            }
         }
     }
 
