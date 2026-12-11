@@ -21,7 +21,7 @@ enum PreferencesStore {
     enum LoadResult: Equatable {
         case loaded(AppPreferences)
         case missing
-        case recoveredFromCorrupt(AppPreferences, CorruptRecovery)
+        case recoveredFromCorrupt(AppPreferences, [CorruptRecovery])
 
         var preferences: AppPreferences {
             switch self {
@@ -32,49 +32,48 @@ enum PreferencesStore {
             }
         }
 
-        var corruptRecovery: CorruptRecovery? {
-            guard case .recoveredFromCorrupt(_, let recovery) = self else {
-                return nil
+        var corruptRecoveries: [CorruptRecovery] {
+            guard case .recoveredFromCorrupt(_, let recoveries) = self else {
+                return []
             }
-            return recovery
+            return recoveries
         }
+
+        var corruptRecovery: CorruptRecovery? { corruptRecoveries.last }
     }
 
-    static func load(defaults: UserDefaults = .standard) -> LoadResult {
-        let pendingRecovery = pendingCorruptRecoveries(defaults: defaults).last
+    static func load(defaults: UserDefaults = .standard, persistRecovery: Bool = true) -> LoadResult {
+        var pending = pendingCorruptRecoveries(defaults: defaults, repairMetadata: persistRecovery)
         guard let data = defaults.data(forKey: preferencesKey) else {
-            if let pendingRecovery {
-                return .recoveredFromCorrupt(.defaults, pendingRecovery)
-            }
-            return .missing
+            return pending.isEmpty ? .missing : .recoveredFromCorrupt(.defaults, pending)
         }
 
         do {
             let preferences = try JSONDecoder().decode(AppPreferences.self, from: data).normalized()
-            if let pendingRecovery {
-                return .recoveredFromCorrupt(preferences, pendingRecovery)
-            }
-            return .loaded(preferences)
+            return pending.isEmpty ? .loaded(preferences) : .recoveredFromCorrupt(preferences, pending)
         } catch {
             // Preserve each distinct incident under its own immutable identifier. A normal save
             // may replace the primary key with defaults, but the pending list keeps every
             // unresolved incident's exact bytes reachable across relaunches until the user
             // explicitly resolves that incident. A new incident never removes an older one.
             let recovery: CorruptRecovery
-            var pending = pendingCorruptRecoveries(defaults: defaults)
             if let index = pending.firstIndex(where: { $0.data == data }) {
                 recovery = pending.remove(at: index) // same bytes again: same incident, now newest
             } else {
                 let identifier = UUID().uuidString.lowercased()
-                defaults.set(data, forKey: corruptKeyPrefix + identifier)
+                if persistRecovery {
+                    defaults.set(data, forKey: corruptKeyPrefix + identifier)
+                }
                 recovery = CorruptRecovery(identifier: identifier, data: data)
             }
             pending.append(recovery)
-            storePendingCorruptIDs(pending.map(\.identifier), defaults: defaults)
-            AppLog.prefs.error(
-                "Preferences failed to decode; preserved recovery \(recovery.identifier, privacy: .public): \(error.localizedDescription, privacy: .public)"
-            )
-            return .recoveredFromCorrupt(.defaults, recovery)
+            if persistRecovery {
+                storePendingCorruptIDs(pending.map(\.identifier), defaults: defaults)
+                AppLog.prefs.error(
+                    "Preferences failed to decode; preserved recovery \(recovery.identifier, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                )
+            }
+            return .recoveredFromCorrupt(.defaults, pending)
         }
     }
 
@@ -128,7 +127,9 @@ enum PreferencesStore {
     /// incidents an older build left reachable only by key — the single `.current` pointer, and
     /// blobs it orphaned when a newer incident replaced that pointer — so no preserved bytes
     /// become unreachable. Identifiers whose bytes are gone are dropped.
-    static func pendingCorruptRecoveries(defaults: UserDefaults = .standard) -> [CorruptRecovery] {
+    static func pendingCorruptRecoveries(
+        defaults: UserDefaults = .standard, repairMetadata: Bool = true
+    ) -> [CorruptRecovery] {
         let listed = defaults.stringArray(forKey: pendingCorruptIDsKey) ?? []
         let current = defaults.string(forKey: currentCorruptIDKey)
         let reserved: Set<String> = [currentCorruptIDKey, pendingCorruptIDsKey]
@@ -145,7 +146,7 @@ enum PreferencesStore {
             defaults.data(forKey: corruptKeyPrefix + id).map { CorruptRecovery(identifier: id, data: $0) }
         }
         let resolvedIDs = recoveries.map(\.identifier)
-        if resolvedIDs != listed || current != resolvedIDs.last {
+        if repairMetadata, resolvedIDs != listed || current != resolvedIDs.last {
             storePendingCorruptIDs(resolvedIDs, defaults: defaults)
         }
         return recoveries

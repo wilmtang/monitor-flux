@@ -158,6 +158,7 @@ final class AppStore: ObservableObject {
     private let displayService = DisplayService()
     private let ddcBackend = HardwareDDCBackend()
     private let nativeBrightnessBackend: any NativeBrightnessControlling
+    private let loginItemWriter: (Bool) throws -> Void
     private let audioCapabilityService = AudioCapabilityService()
     private let osd = OSDController()
     private let hotKeyCenter = HotKeyCenter()
@@ -287,13 +288,15 @@ final class AppStore: ObservableObject {
         allowsSafeModeGammaIO: Bool = false,
         displayRefreshSleep: (@MainActor (Duration) async throws -> Void)? = nil,
         placeIndexLoader: (@Sendable () -> PlaceIndex)? = nil,
-        fakeDDCWrite: (@Sendable (DDCControlKind, Int, DisplayInfo) throws -> Void)? = nil
+        fakeDDCWrite: (@Sendable (DDCControlKind, Int, DisplayInfo) throws -> Void)? = nil,
+        loginItemWriter: @escaping (Bool) throws -> Void = LoginItemService.setEnabled
     ) {
         self.placeIndexLoader = placeIndexLoader ?? { PlaceIndex.loadBundled() ?? PlaceIndex() }
         self.displayRefreshSleep = displayRefreshSleep ?? { try await Task.sleep(for: $0) }
         self.nativeBrightnessBackend = nativeBrightnessBackend
         self.ddcWriteScheduler = ddcWriteScheduler ?? DDCWriteScheduler()
         self.fakeDDCWrite = fakeDDCWrite
+        self.loginItemWriter = loginItemWriter
         self.gammaService = gammaService ?? GammaTemperatureService()
         safeModeAllowsGammaIO = allowsSafeModeGammaIO && gammaService != nil
         self.gammaRestoreRetry = gammaRestoreRetry ?? GammaRecoveryScheduler()
@@ -301,10 +304,9 @@ final class AppStore: ObservableObject {
         safeMode = LaunchEnvironment.usesSafeMode(environment)
         persistenceSuppressed = LaunchEnvironment.suppressesPersistence(environment)
         shortcutWarningDemo = environment["MONITORFLUX_SHORTCUT_WARNING_DEMO"]
-        let preferencesLoad = PreferencesStore.load()
+        let preferencesLoad = PreferencesStore.load(persistRecovery: !persistenceSuppressed)
         preferences = preferencesLoad.preferences.normalized()
-        corruptPreferencesRecoveries = preferencesLoad.corruptRecovery == nil
-            ? [] : PreferencesStore.pendingCorruptRecoveries()
+        corruptPreferencesRecoveries = preferencesLoad.corruptRecoveries
         // `1` seeds one in-memory incident; `2` seeds two, to show the multi-copy sentence.
         if let demo = environment["MONITORFLUX_CORRUPT_PREFERENCES_DEMO"], let count = Int(demo), count > 0 {
             corruptPreferencesRecoveries = (1...min(count, 2)).map { index in
@@ -1530,8 +1532,7 @@ final class AppStore: ObservableObject {
         // if it fails, keep only the old login preference while applying everything else.
         if previousStartAtLogin != normalized.startAtLogin {
             do {
-                try LoginItemService.setEnabled(normalized.startAtLogin)
-                loginItemMessage = LoginItemService.statusLabel()
+                try applyLoginItem(normalized.startAtLogin)
             } catch {
                 normalized.startAtLogin = previousStartAtLogin
                 loginItemMessage = error.localizedDescription
@@ -1579,14 +1580,19 @@ final class AppStore: ObservableObject {
 
     func setStartAtLogin(_ isEnabled: Bool) {
         do {
-            try LoginItemService.setEnabled(isEnabled)
+            try applyLoginItem(isEnabled)
             updateGlobalPreferences { preferences in
                 preferences.startAtLogin = isEnabled
             }
-            loginItemMessage = LoginItemService.statusLabel()
         } catch {
             loginItemMessage = error.localizedDescription
         }
+    }
+
+    private func applyLoginItem(_ isEnabled: Bool) throws {
+        guard !persistenceSuppressed else { return }
+        try loginItemWriter(isEnabled)
+        loginItemMessage = LoginItemService.statusLabel()
     }
 
     func setShowInDock(_ isEnabled: Bool) {

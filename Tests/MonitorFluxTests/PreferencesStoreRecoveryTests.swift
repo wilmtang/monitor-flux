@@ -7,6 +7,23 @@ import XCTest
 @testable import MonitorFlux
 
 final class PreferencesStoreRecoveryTests: XCTestCase {
+    func testReadOnlyLoadKeepsNewAndLegacyRecoveryInMemory() throws {
+        let (defaults, suite) = isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let orphan = Data("older invalid settings".utf8)
+        let corrupt = Data("new invalid settings".utf8)
+        defaults.set(orphan, forKey: prefix + "legacy")
+        defaults.set(["missing-blob"], forKey: prefix + "pending")
+        defaults.set(corrupt, forKey: PreferencesStore.preferencesKey)
+        let stored = try XCTUnwrap(defaults.persistentDomain(forName: suite)) as NSDictionary
+
+        let load = PreferencesStore.load(defaults: defaults, persistRecovery: false)
+
+        XCTAssertEqual(load.preferences, .defaults)
+        XCTAssertEqual(load.corruptRecoveries.map(\.data), [orphan, corrupt])
+        XCTAssertEqual(try XCTUnwrap(defaults.persistentDomain(forName: suite)) as NSDictionary, stored)
+    }
+
     func testCorruptBytesArePreservedExactlyAcrossNormalSaveAndRelaunch() throws {
         let (defaults, suite) = isolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

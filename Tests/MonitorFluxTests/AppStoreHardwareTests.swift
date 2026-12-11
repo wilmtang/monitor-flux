@@ -10,6 +10,23 @@ import XCTest
 
 @MainActor
 final class AppStoreHardwareTests: XCTestCase {
+    func testSuppressedPersistenceKeepsLoginItemChangesInMemory() throws {
+        var changes: [Bool] = []
+        try withSafeAppStore(loginItemWriter: { changes.append($0) }) { store in
+            store.setStartAtLogin(true)
+            XCTAssertTrue(store.preferences.startAtLogin)
+            store.resetAllSettingsToDefaults()
+            XCTAssertFalse(store.preferences.startAtLogin)
+
+            var imported = AppPreferences.defaults
+            imported.startAtLogin = true
+            let applied = try store.importPreferences(from: PreferencesStore.exportData(imported))
+            XCTAssertTrue(applied)
+            XCTAssertTrue(store.preferences.startAtLogin)
+            XCTAssertTrue(changes.isEmpty)
+        }
+    }
+
     func testLiveWarmthTimerAdvancesWithoutSavingPreferencesAndStopsForPreview() {
         withSafeAppStore { store in
             configureCurrentWarmthFade(store)
@@ -355,6 +372,7 @@ func withSafeAppStore(
     displayRefreshSleep: (@MainActor (Duration) async -> Void)? = nil,
     placeIndexLoader: (@Sendable () -> PlaceIndex)? = nil,
     fakeDDCWrite: (@Sendable (DDCControlKind, Int, DisplayInfo) throws -> Void)? = nil,
+    loginItemWriter: @escaping (Bool) -> Void = { _ in XCTFail("safe stores must never change login items") },
     _ body: (AppStore) throws -> Void
 ) rethrows {
     _ = NSApplication.shared
@@ -387,7 +405,7 @@ func withSafeAppStore(
                       gammaService: gammaService, gammaRestoreRetry: gammaRestoreRetry,
                       allowsSafeModeGammaIO: gammaService != nil,
                       displayRefreshSleep: refreshSleep, placeIndexLoader: placeIndexLoader,
-                      fakeDDCWrite: fakeDDCWrite))
+                      fakeDDCWrite: fakeDDCWrite, loginItemWriter: loginItemWriter))
 }
 
 struct UnavailableTestBacklight: NativeBrightnessControlling {
