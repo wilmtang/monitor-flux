@@ -2889,7 +2889,7 @@ final class AppStore: ObservableObject {
         let schedule = ColorSchedule.resolved(preferences: preferences, date: now, calendar: calendar)
         let minute = calendar.component(.hour, from: now) * 60 + calendar.component(.minute, from: now)
 
-        let contexts = displays.map { display in
+        let contexts = displays.filter { !$0.isVirtual }.map { display in
             ScheduledHardware.DisplayContext(
                 id: display.id,
                 isBuiltIn: display.isBuiltIn,
@@ -2934,14 +2934,7 @@ final class AppStore: ObservableObject {
         if display.isBuiltIn, canUseNativeBrightness(display) {
             return
         }
-        // AirPlay/virtual screens dim via the shade overlay (its own never-black cap lives in
-        // ShadeController); the write rides the normal didSet → reconcileShades path.
-        if display.isVirtual {
-            updateDisplayPreferences(for: display) { displayPreferences in
-                displayPreferences.gammaBrightness = value.clamped(to: ControlRanges.hardwarePercent)
-            }
-            return
-        }
+        guard !display.isVirtual else { return }
         // Wired panel: the target is a *unified* position, routed per dimming mode — DDC plus
         // the software zone in Automatic (a 20% night target lands below the notch instead of
         // clamping at DDC 0), DDC only in Monitor hardware, the floored software-only track in
@@ -3031,7 +3024,7 @@ final class AppStore: ObservableObject {
     /// would overwrite at the next phase change. Mirrors the built-in-backlight exclusion in
     /// `applyScheduledBrightness` (macOS owns that backlight, so it's never scheduled).
     func isBrightnessScheduled(_ display: DisplayInfo) -> Bool {
-        displayPreferences(for: display).scheduleBrightness
+        !display.isVirtual && displayPreferences(for: display).scheduleBrightness
             && !(display.isBuiltIn && canUseNativeBrightness(display))
     }
 

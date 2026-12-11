@@ -305,9 +305,10 @@ pkill -x MonitorFlux || true
   touch it: the manual native-backlight slider, and custom hotkeys (which pass
   `allowBuiltIn: true` to `adjustBrightnessUnderCursor`, since a custom combo has no macOS
   fallback). Follow built-in brightness only ever *reads* the backlight — a mode that wrote it
-  would loop through the ambient sensor and drift every display (tried and removed). External-display **contrast** always goes through DDC; external **brightness** uses
-  DDC when the panel supports it, else falls back to software (gamma/shade) dimming — the same
-  fallback the live brightness slider uses, so scheduled brightness still works on non-DDC monitors.
+  would loop through the ambient sensor and drift every display (tried and removed). External
+  **contrast** always goes through DDC. Wired external displays without DDC can use gamma for
+  manual and scheduled brightness. AirPlay and virtual displays use shade dimming outside the
+  day/night schedule.
 - Saved DDC brightness/contrast is re-applied to **external** displays on launch/reconnect
   (`restoreHardwareSettings`); never re-apply to the built-in.
 - **AirPlay/virtual displays ignore gamma.** Detect them with `CoreDisplayInfo.isVirtual` and

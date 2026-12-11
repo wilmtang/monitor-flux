@@ -239,6 +239,29 @@ final class AppStoreHardwareTests: XCTestCase {
         }
     }
 
+    func testImportedScheduleDoesNotTakeOverVirtualDisplayBrightness() throws {
+        try withSafeAppStore(mockDisplayCount: 3) { store in
+            let virtual = try XCTUnwrap(store.displays.first { $0.key == "mock-display-2" })
+            XCTAssertTrue(virtual.isVirtual)
+            var imported = store.preferences
+            var saved = store.displayPreferences(for: virtual)
+            saved.gammaBrightness = 73
+            saved.scheduleBrightness = true
+            saved.dayBrightness = 41
+            saved.sunsetBrightness = 41
+            saved.nightBrightness = 41
+            imported.displayPreferences[virtual.key] = saved
+            _ = try store.importPreferences(from: PreferencesStore.exportData(imported))
+
+            XCTAssertFalse(store.isBrightnessScheduled(virtual))
+            XCTAssertEqual(store.unifiedBrightness(for: virtual), 0.73)
+            XCTAssertTrue(store.displayPreferences(for: virtual).scheduleBrightness)
+            store.setUnifiedBrightness(0.52, for: virtual)
+            store.reapplySchedule(for: virtual, control: .brightness)
+            XCTAssertEqual(store.unifiedBrightness(for: virtual), 0.52)
+        }
+    }
+
     func testFailedNativeReadKeepsLastKnownLevelAndExposesRecovery() {
         let backend = ReadTestBacklight()
         withSafeAppStore(backend: backend) { store in
@@ -365,6 +388,7 @@ final class AppStoreHardwareTests: XCTestCase {
 /// drive it in safe mode.
 @MainActor
 func withSafeAppStore(
+    mockDisplayCount: Int = 2,
     backend: any NativeBrightnessControlling = UnavailableTestBacklight(),
     scheduler: DDCWriteScheduler? = nil,
     gammaService: GammaTemperatureService? = nil,
@@ -377,7 +401,7 @@ func withSafeAppStore(
 ) rethrows {
     _ = NSApplication.shared
     let overrides = ["MONITORFLUX_SAFE_MODE": "1", "MONITORFLUX_SUPPRESS_PERSISTENCE": "1",
-                     "MONITORFLUX_FAKE_DISPLAYS": "2"]
+                     "MONITORFLUX_FAKE_DISPLAYS": String(mockDisplayCount)]
     let previous = ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("MONITORFLUX_") }
     for key in previous.keys { unsetenv(key) }
     for (key, value) in overrides { setenv(key, value, 1) }
