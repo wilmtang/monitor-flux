@@ -139,6 +139,8 @@ final class KeyboardControlService {
     /// Without this, a key we let through (e.g. volume on a speakerless monitor) would have
     /// its key-up swallowed anyway, handing the system an unbalanced down-without-up.
     private var ownedKeys: Set<Int> = []
+    /// Recording can finish on the first down. Keep swallowing the rest of that press.
+    private var recordedKeys: Set<Int> = []
 
     /// Active media-key bindings. When a media key matches an entry here, the corresponding
     /// `HotKeyAction` fires via `onAction`; unbound keys pass through to macOS.
@@ -214,6 +216,7 @@ final class KeyboardControlService {
         let wasActive = isActive
         handles.tearDown()
         ownedKeys.removeAll()
+        recordedKeys.removeAll()
         isActive = false
         if wasActive {
             AppLog.keyboard.notice("Media-key tap stopped")
@@ -232,6 +235,16 @@ final class KeyboardControlService {
     /// Handle a media-key press, remembering whether we owned it so the matching key-up is
     /// swallowed iff the key-down was. Returns true when handled (the tap swallows the down).
     func handleKeyDown(keyCode: Int, control: Bool, shift: Bool, command: Bool, option: Bool = false) -> Bool {
+        if recordedKeys.contains(keyCode) {
+            return true
+        }
+        if let onRecordShortcut {
+            recordedKeys.insert(keyCode)
+            onRecordShortcut(MediaKeyShortcut(
+                keyCode: keyCode, control: control, shift: shift, command: command, option: option
+            ))
+            return true
+        }
         let handled = handle(keyCode: keyCode, control: control, shift: shift, command: command, option: option)
         if handled {
             ownedKeys.insert(keyCode)
@@ -243,18 +256,14 @@ final class KeyboardControlService {
 
     /// Swallow a key-up only if we handled its key-down.
     func consumeKeyUp(keyCode: Int) -> Bool {
-        ownedKeys.remove(keyCode) != nil
+        let wasRecorded = recordedKeys.remove(keyCode) != nil
+        let wasHandled = ownedKeys.remove(keyCode) != nil
+        return wasRecorded || wasHandled
     }
 
     /// Returns true when MonitorFlux handled the key (so the tap swallows the event).
     func handle(keyCode: Int, control: Bool, shift: Bool, command: Bool = false, option: Bool = false) -> Bool {
         let incoming = MediaKeyShortcut(keyCode: keyCode, control: control, shift: shift, command: command, option: option)
-        // Recording wins over dispatch — see `onRecordShortcut`. Swallowed either way, so the
-        // key being recorded doesn't also fire its old action or reach macOS.
-        if let onRecordShortcut {
-            onRecordShortcut(incoming)
-            return true
-        }
         guard let action = mediaBindings[incoming] else {
             return false
         }

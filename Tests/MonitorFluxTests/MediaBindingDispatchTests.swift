@@ -93,6 +93,38 @@ final class MediaBindingDispatchTests: XCTestCase {
         XCTAssertFalse(service.consumeKeyUp(keyCode: MediaKey.brightnessUp))
     }
 
+    func testRecordedKeyStaysSwallowedUntilRelease() {
+        let service = KeyboardControlService()
+        var actions: [HotKeyAction] = []
+        service.onAction = { actions.append($0); return true }
+        service.onRecordShortcut = { [weak service] shortcut in
+            service?.mediaBindings = [shortcut: .contrastUp]
+            service?.onRecordShortcut = nil
+        }
+        let key = MediaKey.brightnessUp
+
+        XCTAssertTrue(service.handleKeyDown(keyCode: key, control: true, shift: false, command: false))
+        XCTAssertTrue(service.handleKeyDown(keyCode: key, control: true, shift: false, command: false))
+        XCTAssertTrue(service.handleKeyDown(keyCode: key, control: false, shift: false, command: false))
+        XCTAssertTrue(service.consumeKeyUp(keyCode: key))
+        XCTAssertEqual(actions, [])
+
+        XCTAssertTrue(service.handleKeyDown(keyCode: key, control: true, shift: false, command: false))
+        XCTAssertTrue(service.handleKeyDown(keyCode: key, control: true, shift: false, command: false))
+        XCTAssertTrue(service.consumeKeyUp(keyCode: key))
+        XCTAssertEqual(actions, [.contrastUp, .contrastUp])
+    }
+
+    func testStopClearsRecordedKeyState() {
+        let service = KeyboardControlService()
+        service.onRecordShortcut = { _ in }
+        XCTAssertTrue(service.handleKeyDown(
+            keyCode: MediaKey.soundUp, control: false, shift: false, command: false
+        ))
+        service.stop()
+        XCTAssertFalse(service.consumeKeyUp(keyCode: MediaKey.soundUp))
+    }
+
     func testOptionModifierRecordsInRecorderParser() {
         let data1 = (MediaKey.brightnessUp << 16) | (0x0A << 8)
         // ⌥ records like any other modifier — it's how custom fine-adjustment combos are
