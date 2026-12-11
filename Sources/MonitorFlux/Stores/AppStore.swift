@@ -195,6 +195,31 @@ final class AppStore: ObservableObject {
     private var pendingPreferencesSave: DispatchWorkItem?
     private var pendingDDCMessage: DispatchWorkItem?
     private var ddcWriteJournal = DDCWriteJournal()
+    private struct DDCRequest: Sendable {
+        var kind: DDCControlKind
+        var value: Int
+        var display: DisplayInfo
+        var displayIndex: Int
+    }
+    private struct DDCPreviewRestore {
+        var request: DDCRequest
+        let entry: DDCPreviewEntry
+    }
+    /// The worker can enter after quit has captured its candidates. Check this only after
+    /// the worker has drained so queued previews that never entered cannot cause a write.
+    private final class DDCPreviewEntry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var didEnter = false
+
+        func markEntered() { lock.withLock { didEnter = true } }
+        var entered: Bool { lock.withLock { didEnter } }
+    }
+    /// Previewed controls still owed a live write, including when focus loss has already
+    /// cleared the visible preview and queued a restoration behind another command.
+    private var previewDDCRestores: [DDCWriteKey: DDCPreviewRestore] = [:]
+    private let fakeDDCWrite: (@Sendable (DDCControlKind, Int, DisplayInfo) throws -> Void)?
+    private var previewQuitCompletion: (@MainActor @Sendable () -> Void)?
+    private var previewQuitDeadline: Timer?
     private var displayRefreshGeneration = 0
     private var topologyGeneration = 0
     private var topologyRefreshRevision = 0
@@ -211,7 +236,7 @@ final class AppStore: ObservableObject {
     /// True from `scheduleDisplayRefresh` until its debounced pass runs (or termination cancels
     /// it). While set, an explicit `refreshDisplays()` joins the pending pass and its deadline.
     private var scheduledRefreshPending = false
-    private enum DisplaySleepSource { case system, screens }
+    private enum DisplaySleepSource: Sendable { case system, screens }
     private var displaySleepSources: Set<DisplaySleepSource> = []
     /// The quiet-period wait in `scheduleDisplayRefresh`; injectable so tests control deadlines.
     private let displayRefreshSleep: @MainActor (Duration) async throws -> Void
@@ -261,12 +286,14 @@ final class AppStore: ObservableObject {
         gammaRestoreRetry: GammaRecoveryScheduler? = nil,
         allowsSafeModeGammaIO: Bool = false,
         displayRefreshSleep: (@MainActor (Duration) async throws -> Void)? = nil,
-        placeIndexLoader: (@Sendable () -> PlaceIndex)? = nil
+        placeIndexLoader: (@Sendable () -> PlaceIndex)? = nil,
+        fakeDDCWrite: (@Sendable (DDCControlKind, Int, DisplayInfo) throws -> Void)? = nil
     ) {
         self.placeIndexLoader = placeIndexLoader ?? { PlaceIndex.loadBundled() ?? PlaceIndex() }
         self.displayRefreshSleep = displayRefreshSleep ?? { try await Task.sleep(for: $0) }
         self.nativeBrightnessBackend = nativeBrightnessBackend
         self.ddcWriteScheduler = ddcWriteScheduler ?? DDCWriteScheduler()
+        self.fakeDDCWrite = fakeDDCWrite
         self.gammaService = gammaService ?? GammaTemperatureService()
         safeModeAllowsGammaIO = allowsSafeModeGammaIO && gammaService != nil
         self.gammaRestoreRetry = gammaRestoreRetry ?? GammaRecoveryScheduler()
@@ -402,32 +429,30 @@ final class AppStore: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Sleep is a hardware-write barrier, not merely a delayed wake refresh: timers and direct
-        // controls may still fire while the system is transitioning. Invalidate routes before the
-        // displays disappear, then keep the barrier held until the settled wake reconcile.
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.displaysWillSleep(.system) }
-            .store(in: &cancellables)
-
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.displaysWillSleep(.screens) }
-            .store(in: &cancellables)
-
-        // System wake refreshes the native-backlight cache immediately, then lets WindowServer's
-        // display/profile changes settle before reading or writing gamma and scheduled hardware.
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.displaysDidWake(.system) }
-            .store(in: &cancellables)
-
-        // Unlike didWakeNotification, this also covers display-only wake. It may accompany a
-        // system wake too; scheduling again just restarts the same quiet period.
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidWakeNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.displaysDidWake(.screens) }
-            .store(in: &cancellables)
+        // Sleep blocks live output until the settled wake reconcile. During deferred quit,
+        // either notification revokes terminal DDC routes, including while AppKit is modal.
+        let sleepNotifications: [(name: Notification.Name, source: DisplaySleepSource, sleeping: Bool)] = [
+            (NSWorkspace.willSleepNotification, .system, true),
+            (NSWorkspace.screensDidSleepNotification, .screens, true),
+            (NSWorkspace.didWakeNotification, .system, false),
+            (NSWorkspace.screensDidWakeNotification, .screens, false),
+        ]
+        let workspaceNotifications = NSWorkspace.shared.notificationCenter
+        Publishers.MergeMany(sleepNotifications.map { event in
+            workspaceNotifications.publisher(for: event.name).map { _ in event }
+        })
+        .sink { @Sendable [weak self] event in
+            RunLoop.main.perform(inModes: [.common, .modalPanel]) { [weak self] in
+                MainActor.assumeIsolated {
+                    if event.sleeping {
+                        self?.displaysWillSleep(event.source)
+                    } else {
+                        self?.displaysDidWake(event.source)
+                    }
+                }
+            }
+        }
+        .store(in: &cancellables)
 
         // Traveling: a system timezone change invalidates the local-clock schedule math (and
         // often the stored location). See `handleSystemTimeZoneChange`.
@@ -517,14 +542,20 @@ final class AppStore: ObservableObject {
     }
 
     private func displaysWillSleep(_ source: DisplaySleepSource) {
-        guard !preparedForTermination else { return }
+        guard !preparedForTermination else {
+            finishPreviewQuit()
+            return
+        }
         displaySleepSources.insert(source)
         cancelScheduledDisplayRefresh()
         beginTopologySettlement()
     }
 
     private func displaysDidWake(_ source: DisplaySleepSource) {
-        guard !preparedForTermination else { return }
+        guard !preparedForTermination else {
+            finishPreviewQuit()
+            return
+        }
         displaySleepSources.remove(source)
         guard displaySleepSources.isEmpty else { return }
         if source == .system {
@@ -544,7 +575,10 @@ final class AppStore: ObservableObject {
     /// one per display). Debounce so the display list rebuilds once after the layout settles.
     /// A callback during wake must extend, never shorten, the longer wake quiet period.
     func scheduleDisplayRefresh(afterWake: Bool = false) {
-        guard !preparedForTermination else { return }
+        guard !preparedForTermination else {
+            finishPreviewQuit()
+            return
+        }
         beginTopologySettlement()
         guard displaySleepSources.isEmpty else { return }
         if afterWake {
@@ -823,6 +857,7 @@ final class AppStore: ObservableObject {
         topologyIsSettling = true
         topologyGeneration += 1
         ddcWriteScheduler.replaceValidConnections([])
+        previewDDCRestores.removeAll()
         discardSchedulePreview()
         if ddcWriteJournal.clearForTopologyChange() {
             ddcWriteFailures = [:]
@@ -2277,9 +2312,15 @@ final class AppStore: ObservableObject {
         applyVolume(for: display)
     }
 
-    /// Shutdown cannot defer restoration to a timer or idle callback: neither will run after
-    /// exit. Stop all replay first, then restore only physical/profile owners still online.
-    func prepareForTermination() {
+    /// Stop normal output and restore gamma immediately. Returns true when quit is waiting for
+    /// a bounded DDC preview restoration, which invokes `completion` once it can exit.
+    @discardableResult
+    func prepareForTermination(
+        restoringPreview completion: (@MainActor @Sendable () -> Void)? = nil,
+        previewRestoreTimeout: TimeInterval = 2
+    ) -> Bool {
+        guard !preparedForTermination else { return previewQuitCompletion != nil }
+        let restores = topologyIsSettling ? [:] : previewDDCRestores
         flushPendingPreferencesSave()
         gammaRecovery.cancel()
         gammaRestoreRetry.cancel()
@@ -2290,9 +2331,11 @@ final class AppStore: ObservableObject {
         preparedForTermination = true
         topologyRefreshRevision += 1
         topologyIsSettling = true
+        topologyGeneration += 1
         ddcWriteScheduler.replaceValidConnections([])
         pendingNativeBrightness.removeAll()
-        _ = hardwarePreviewJournal.end()
+        discardSchedulePreview()
+        previewDDCRestores.removeAll()
         // Release the global shortcut registrations and the media-key tap explicitly, before
         // their callback owners can go away; `refreshHotKeys` stays inert from here on.
         hotKeyCenter.stop()
@@ -2301,6 +2344,64 @@ final class AppStore: ObservableObject {
             gammaService.restoreIfWritten(displays: displayService.listDisplays())
         }
         shadeController.removeAll()
+
+        guard let completion, !restores.isEmpty else { return false }
+        previewQuitCompletion = completion
+        let deadline = Timer(timeInterval: previewRestoreTimeout, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                AppLog.ddc.error("Timed out restoring DDC preview before quit")
+                self?.finishPreviewQuit()
+            }
+        }
+        previewQuitDeadline = deadline
+        RunLoop.main.add(deadline, forMode: .common)
+        RunLoop.main.add(deadline, forMode: .modalPanel)
+        ddcWriteScheduler.whenIdle { [weak self] in self?.restorePreviewDDCBeforeQuit(restores) }
+        return true
+    }
+
+    private func restorePreviewDDCBeforeQuit(_ candidates: [DDCWriteKey: DDCPreviewRestore]) {
+        guard previewQuitCompletion != nil else { return }
+        let restores = candidates.filter { $0.value.entry.entered }
+        guard !restores.isEmpty else {
+            finishPreviewQuit()
+            return
+        }
+        let online = displayService.listDisplays() + mockDisplaySpecs.map(\.display)
+        let verified = restores.compactMap { key, restore -> (DDCWriteKey, DDCRequest)? in
+            guard let display = online.first(where: {
+                $0.id == key.connection.routingID && $0.effectiveID == key.connection.effectiveID
+                    && $0.key == key.connection.persistentKey && $0.isDDCTransportEligible
+            }) else { return nil }
+            var request = restore.request
+            request.display = display
+            let terminalKey = DDCWriteKey(connection: ddcConnectionToken(display), control: key.control)
+            return (terminalKey, request)
+        }
+        if verified.count != restores.count {
+            AppLog.ddc.error("Could not verify every preview display before quit")
+        }
+        ddcWriteScheduler.replaceValidConnections(Set(verified.map { $0.0.connection }))
+        for (key, request) in verified {
+            ddcWriteScheduler.schedule(key: key, operation: ddcOperation(request, connection: key.connection)) { outcome in
+                if case .failed(let message) = outcome {
+                    AppLog.ddc.error("Could not restore preview \(key.control, privacy: .public) before quit: \(message, privacy: .public)")
+                }
+            }
+        }
+        ddcWriteScheduler.whenIdle { [weak self] in self?.finishPreviewQuit() }
+    }
+
+    private func finishPreviewQuit() {
+        guard let completion = previewQuitCompletion else { return }
+        previewQuitCompletion = nil
+        previewQuitDeadline?.invalidate()
+        previewQuitDeadline = nil
+        ddcWriteScheduler.replaceValidConnections([])
+        // Even if every route disappeared, send AppKit's reply after returning .terminateLater.
+        RunLoop.main.perform(inModes: [.common, .modalPanel]) {
+            MainActor.assumeIsolated { completion() }
+        }
     }
 
     func disableColorAndRestore() {
@@ -2460,6 +2561,7 @@ final class AppStore: ObservableObject {
     ///   hardware charts pass false: scrubbing the brightness/contrast timeline previews the screen
     ///   but must not flip Warmth from Off/Fixed into Automatic as a side effect.
     func previewScheduleColor(atMinute minute: Int, adoptClockMode: Bool = true) {
+        guard !preparedForTermination else { return }
         cancelScheduledColorUpdate()
         let clamped = minute.clamped(to: ControlRanges.minuteOfDay)
         schedulePreviewMinute = clamped
@@ -2531,11 +2633,13 @@ final class AppStore: ObservableObject {
             colorMessage = "Waiting for displays…"
             return
         }
-        guard !safeMode else {
+        guard !safeMode || fakeDDCWrite != nil else {
             colorMessage = "Safe mode — preview not applied"
             return
         }
-        _ = gammaService.apply(displays: displays, preferences: plan.previewPreferences)
+        if !safeMode {
+            _ = gammaService.apply(displays: displays, preferences: plan.previewPreferences)
+        }
         for write in plan.hardwareWrites {
             guard let display = displays.first(where: { $0.id == write.displayID }) else {
                 continue
@@ -2557,19 +2661,23 @@ final class AppStore: ObservableObject {
     /// under the same per-control key as the live drag, so a continuous scrub doesn't flood the I2C
     /// bus and the post-preview now-write cleanly supersedes any still-pending preview write.
     private func previewHardwareDDC(_ kind: DDCControlKind, value: Int, label: String, for display: DisplayInfo) {
-        let clamped = value.clamped(to: ControlRanges.hardwarePercent)
-        let displayIndex = displayPreferences(for: display).ddcDisplayIndex
-        let suffix = switch kind {
-        case .brightness: "brightness"
-        case .contrast: "contrast"
+        let key = HardwarePreviewKey(
+            generation: topologyGeneration, routingID: display.id, persistentKey: display.key,
+            control: kind == .brightness ? .brightness : .contrast
+        )
+        guard let entry = hardwarePreviewJournal.entries[key] else { return }
+        let liveValue: Int? = switch kind {
+        case .brightness: entry.brightness?.hardware
+        case .contrast: entry.liveTarget
         }
+        guard let liveValue else { return }
         runDDCCommand(
             kind: kind,
             label: label,
             display: display,
-            value: clamped,
-            displayIndex: displayIndex,
-            controlKey: suffix
+            value: value.clamped(to: ControlRanges.hardwarePercent),
+            displayIndex: displayPreferences(for: display).ddcDisplayIndex,
+            previewRestoreValue: liveValue
         )
     }
 
@@ -3036,13 +3144,13 @@ final class AppStore: ObservableObject {
         display: DisplayInfo,
         value: Int,
         displayIndex: Int,
-        controlKey: String? = nil
+        previewRestoreValue: Int? = nil
     ) {
         guard canUseDDC(for: display) else {
             reportDDCStatus(ddcUnavailableMessage(for: display))
             return
         }
-        guard !safeMode else {
+        guard !safeMode || fakeDDCWrite != nil else {
             reportDDCStatus("Safe mode — DDC not sent")
             return
         }
@@ -3050,29 +3158,38 @@ final class AppStore: ObservableObject {
             return
         }
 
-        let backend = ddcBackend
-        let isConnectionValid = ddcWriteScheduler.validityCheck(for: connection)
         let displayName = display.name
-        let defaultKey = switch kind {
+        let control = switch kind {
         case .brightness: "brightness"
         case .contrast: "contrast"
         }
-        let key = controlKey ?? defaultKey
+        let key = DDCWriteKey(connection: connection, control: control)
+        let request = DDCRequest(kind: kind, value: value, display: display, displayIndex: displayIndex)
+        var entry: DDCPreviewEntry?
+        if let previewRestoreValue {
+            var restore = request
+            restore.value = previewRestoreValue
+            let tracking = previewDDCRestores[key]?.entry ?? DDCPreviewEntry()
+            previewDDCRestores[key] = DDCPreviewRestore(request: restore, entry: tracking)
+            entry = tracking
+        } else {
+            // A newer live command supersedes the preview's captured value. It discharges
+            // the obligation only when the scheduler reports a settled successful write.
+            previewDDCRestores[key]?.request = request
+        }
+        let operation = ddcOperation(request, connection: connection)
         ddcWriteScheduler.schedule(
-            key: DDCWriteKey(connection: connection, control: key),
-            operation: {
-                switch kind {
-                case .brightness:
-                    try backend.setBrightness(value, display: display, fallbackIndex: displayIndex,
-                                              isConnectionValid: isConnectionValid)
-                case .contrast:
-                    try backend.setContrast(value, display: display, fallbackIndex: displayIndex,
-                                            isConnectionValid: isConnectionValid)
-                }
+            key: key,
+            operation: { [entry] in
+                entry?.markEntered()
+                try operation()
             }
         ) { [weak self] outcome in
+            if case .succeeded = outcome, previewRestoreValue == nil {
+                self?.previewDDCRestores.removeValue(forKey: key)
+            }
             self?.recordDDCCompletion(
-                key: DDCWriteKey(connection: connection, control: key),
+                key: key,
                 value: value,
                 outcome: outcome
             )
@@ -3091,6 +3208,26 @@ final class AppStore: ObservableObject {
                 // Per-write success is drag-frequency, so .debug (streamable, not persisted).
                 AppLog.ddc.debug("Wrote \(label, privacy: .public) \(value)% to \(displayName, privacy: .public)")
                 self?.reportDDCStatus("Applied \(label) \(value)% to \(displayName)")
+            }
+        }
+    }
+
+    private func ddcOperation(_ request: DDCRequest, connection: DDCConnectionToken) -> DDCWriteScheduler.Operation {
+        let backend = ddcBackend
+        let fakeDDCWrite = fakeDDCWrite
+        let isConnectionValid = ddcWriteScheduler.validityCheck(for: connection)
+        return {
+            if let fakeDDCWrite {
+                try fakeDDCWrite(request.kind, request.value, request.display)
+                return
+            }
+            switch request.kind {
+            case .brightness:
+                try backend.setBrightness(request.value, display: request.display, fallbackIndex: request.displayIndex,
+                                          isConnectionValid: isConnectionValid)
+            case .contrast:
+                try backend.setContrast(request.value, display: request.display, fallbackIndex: request.displayIndex,
+                                        isConnectionValid: isConnectionValid)
             }
         }
     }
@@ -3225,7 +3362,7 @@ private func displayReconfigurationCallback(
         return
     }
     let store = Unmanaged<AppStore>.fromOpaque(userInfo).takeUnretainedValue()
-    Task { @MainActor in
-        store.scheduleDisplayRefresh()
+    RunLoop.main.perform(inModes: [.common, .modalPanel]) {
+        MainActor.assumeIsolated { store.scheduleDisplayRefresh() }
     }
 }

@@ -212,6 +212,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let waiting = store?.prepareForTermination(restoringPreview: {
+            sender.reply(toApplicationShouldTerminate: true)
+        }) ?? false
+        return waiting ? .terminateLater : .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         if let testScreenObserver {
             NotificationCenter.default.removeObserver(testScreenObserver)
@@ -219,18 +226,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store?.prepareForTermination()
     }
 
-    /// Restore the color tables on SIGTERM (a `pkill`, or logout/shutdown), which bypasses
-    /// `applicationWillTerminate` — without this a kill leaves the gamma tables frozen at the
-    /// last warmth. Ignore the default disposition and handle the signal on the main queue so
-    /// the restore runs on the main actor before we exit.
+    /// SIGTERM bypasses `applicationWillTerminate`. Use the same bounded cleanup while the
+    /// main run loop can still service display events, including during a modal dialog.
     private func installSigtermHandler() {
         signal(SIGTERM, SIG_IGN)
-        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        source.setEventHandler {
-            MainActor.assumeIsolated {
-                self.store?.prepareForTermination()
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
+        source.setEventHandler { [weak self] in
+            RunLoop.main.perform(inModes: [.common, .modalPanel]) { [weak self] in
+                MainActor.assumeIsolated {
+                    if self?.store?.prepareForTermination(restoringPreview: { exit(0) }) != true {
+                        exit(0)
+                    }
+                }
             }
-            exit(0)
         }
         source.resume()
         sigtermSource = source

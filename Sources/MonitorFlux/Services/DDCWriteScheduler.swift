@@ -2,6 +2,7 @@
 // Copyright (C) 2026 wilmtang. Part of MonitorFlux, free software under the GNU
 // Affero General Public License v3.0 or later. See LICENSE. No warranty.
 
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -197,18 +198,22 @@ final class DDCWriteScheduler {
         worker.async { [weak self, validity, box] in
             // This is the final fence immediately before backend entry. A command invalidated
             // while waiting behind another slow monitor never calls its operation.
-            guard validity.contains(box.command.key.connection) else {
-                DispatchQueue.main.async { self?.finish(box.command, outcome: nil) }
-                return
+            let outcome: Outcome?
+            if validity.contains(box.command.key.connection) {
+                do {
+                    try box.command.operation()
+                    outcome = .succeeded
+                } catch {
+                    outcome = .failed(error.localizedDescription)
+                }
+            } else {
+                outcome = nil
             }
-            let outcome: Outcome
-            do {
-                try box.command.operation()
-                outcome = .succeeded
-            } catch {
-                outcome = .failed(error.localizedDescription)
+            // AppKit waits for a deferred quit in its modal-panel mode. In-flight writes
+            // and the quit restoration both need their completions in that mode.
+            RunLoop.main.perform(inModes: [.common, .modalPanel]) { [weak self] in
+                MainActor.assumeIsolated { self?.finish(box.command, outcome: outcome) }
             }
-            DispatchQueue.main.async { self?.finish(box.command, outcome: outcome) }
         }
     }
 

@@ -354,6 +354,7 @@ func withSafeAppStore(
     gammaRestoreRetry: GammaRecoveryScheduler? = nil,
     displayRefreshSleep: (@MainActor (Duration) async -> Void)? = nil,
     placeIndexLoader: (@Sendable () -> PlaceIndex)? = nil,
+    fakeDDCWrite: (@Sendable (DDCControlKind, Int, DisplayInfo) throws -> Void)? = nil,
     _ body: (AppStore) throws -> Void
 ) rethrows {
     _ = NSApplication.shared
@@ -385,7 +386,8 @@ func withSafeAppStore(
     try body(AppStore(nativeBrightnessBackend: backend, ddcWriteScheduler: scheduler,
                       gammaService: gammaService, gammaRestoreRetry: gammaRestoreRetry,
                       allowsSafeModeGammaIO: gammaService != nil,
-                      displayRefreshSleep: refreshSleep, placeIndexLoader: placeIndexLoader))
+                      displayRefreshSleep: refreshSleep, placeIndexLoader: placeIndexLoader,
+                      fakeDDCWrite: fakeDDCWrite))
 }
 
 struct UnavailableTestBacklight: NativeBrightnessControlling {

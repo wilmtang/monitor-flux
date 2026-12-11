@@ -149,7 +149,10 @@ the three read as one system:
   want the warmth schedule). The preview is temporary; the display pane clears it on
   appear/disappear, same contract as the Schedule pane. A connection-scoped
   `HardwarePreviewJournal` captures each current live target once; Reset/focus loss restores that
-  journal rather than reconstructing from later preferences. Schedule enable/disable and brightness
+  journal rather than reconstructing from later preferences. On Quit or SIGTERM, MonitorFlux waits
+  up to two seconds for owed DDC restorations for controls whose previews reached the backend.
+  It rechecks the display route after queued work drains and abandons pending writes if the
+  display topology changes. Schedule enable/disable and brightness
   route/floor changes end the transaction first, while target/timeline edits rebase only a changed
   current live output and keep the held preview. The display pane exposes the same single
   **Previewing … / Reset** state as the Schedule pane. Because such a preview legitimately runs
