@@ -86,6 +86,11 @@ final class DDCWriteScheduler {
     var pendingCount: Int { pending.count }
     var hasActiveCommand: Bool { active != nil }
 
+    /// Recheck at a later backend entry point when a command has multiple phases.
+    func validityCheck(for connection: DDCConnectionToken) -> @Sendable () -> Bool {
+        { [validity] in validity.contains(connection) }
+    }
+
     /// Run `callback` once no command is active or pending. Callbacks run exactly once, in
     /// registration order. Reentrancy: a callback that queues new work leaves the remaining
     /// callbacks registered until the scheduler is idle again; one registered from inside a

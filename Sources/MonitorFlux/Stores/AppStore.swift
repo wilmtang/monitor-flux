@@ -3051,6 +3051,7 @@ final class AppStore: ObservableObject {
         }
 
         let backend = ddcBackend
+        let isConnectionValid = ddcWriteScheduler.validityCheck(for: connection)
         let displayName = display.name
         let defaultKey = switch kind {
         case .brightness: "brightness"
@@ -3062,9 +3063,11 @@ final class AppStore: ObservableObject {
             operation: {
                 switch kind {
                 case .brightness:
-                    try backend.setBrightness(value, display: display, fallbackIndex: displayIndex)
+                    try backend.setBrightness(value, display: display, fallbackIndex: displayIndex,
+                                              isConnectionValid: isConnectionValid)
                 case .contrast:
-                    try backend.setContrast(value, display: display, fallbackIndex: displayIndex)
+                    try backend.setContrast(value, display: display, fallbackIndex: displayIndex,
+                                            isConnectionValid: isConnectionValid)
                 }
             }
         ) { [weak self] outcome in

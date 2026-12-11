@@ -70,24 +70,34 @@ struct HardwareDDCBackend: Sendable {
         #endif
     }
 
-    func setBrightness(_ value: Int, display: DisplayInfo, fallbackIndex: Int) throws {
+    func setBrightness(
+        _ value: Int, display: DisplayInfo, fallbackIndex: Int, isConnectionValid: () -> Bool
+    ) throws {
         #if arch(arm64)
         try arm64.setBrightness(value, display: display)
         #else
         try perform(
             primary: { try native.setBrightness(value, display: display) },
-            fallback: { try commandLine.setBrightness(value, displayIndex: fallbackIndex) }
+            fallback: {
+                try commandLine.set(.brightness, value: value, displayIndex: fallbackIndex,
+                                    displayID: display.id, isConnectionValid: isConnectionValid)
+            }
         )
         #endif
     }
 
-    func setContrast(_ value: Int, display: DisplayInfo, fallbackIndex: Int) throws {
+    func setContrast(
+        _ value: Int, display: DisplayInfo, fallbackIndex: Int, isConnectionValid: () -> Bool
+    ) throws {
         #if arch(arm64)
         try arm64.setContrast(value, display: display)
         #else
         try perform(
             primary: { try native.setContrast(value, display: display) },
-            fallback: { try commandLine.setContrast(value, displayIndex: fallbackIndex) }
+            fallback: {
+                try commandLine.set(.contrast, value: value, displayIndex: fallbackIndex,
+                                    displayID: display.id, isConnectionValid: isConnectionValid)
+            }
         )
         #endif
     }

@@ -249,9 +249,11 @@ results. ⓘ buttons in the UI explain gamma vs DDC for newcomers.
 DDC/CI support depends on the monitor, cable, dock, GPU path, and what macOS exposes.
 Built-in displays do not use DDC. MonitorFlux uses native macOS DDC APIs — architecture-specific,
 and private on Apple Silicon (the same approach MonitorControl and Lunar use); the `ddcctl`
-command-line tool is an optional Intel-only fallback used only when it's already installed and
-the native path fails. DDC over a Mac's built-in HDMI port is generally unsupported — use
-USB-C/DisplayPort. The private API is fine for a personal app but is not App-Store-safe.
+command-line tool is an optional Intel-only fallback used when it's already installed and
+the native path fails. MonitorFlux verifies the configured display index against the tool's
+current display list before sending a fallback write. DDC over a Mac's built-in HDMI port is
+generally unsupported — use USB-C/DisplayPort. The private API is fine for a personal app but
+is not App-Store-safe.
 
 ## Run
 

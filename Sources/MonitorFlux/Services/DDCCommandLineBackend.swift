@@ -27,6 +27,8 @@ enum DDCControlKind: Sendable {
 enum DDCBackendError: LocalizedError, Sendable {
     case missingTool
     case invalidDisplayIndex
+    case displayIndexMismatch
+    case displayConnectionChanged
     case commandFailed(String)
     case commandTimedOut(String)
 
@@ -36,6 +38,10 @@ enum DDCBackendError: LocalizedError, Sendable {
             "No DDC command backend is installed."
         case .invalidDisplayIndex:
             "The DDC display index must be greater than zero."
+        case .displayIndexMismatch:
+            "The configured ddcctl index could not be verified for this display."
+        case .displayConnectionChanged:
+            "The display connection changed before ddcctl could write."
         case .commandFailed(let output):
             output.isEmpty ? "The DDC command failed." : output
         case .commandTimedOut(let output):
@@ -52,6 +58,7 @@ struct BoundedProcessRunner {
         var terminationStatus: Int32
         var timedOut: Bool
         var diagnosticTail: Data
+        var outputWasComplete: Bool
         var processIdentifier: Int32
     }
 
@@ -59,7 +66,7 @@ struct BoundedProcessRunner {
     var terminationGrace: TimeInterval = 0.2
     var diagnosticByteLimit = 8 * 1_024
 
-    func run(executableURL: URL, arguments: [String]) throws -> Result {
+    func run(executableURL: URL, arguments: [String], beforeLaunch: () throws -> Void = {}) throws -> Result {
         let process = Process()
         process.executableURL = executableURL
         process.arguments = arguments
@@ -70,14 +77,22 @@ struct BoundedProcessRunner {
 
         let tail = DiagnosticTail(limit: diagnosticByteLimit)
         let readHandle = outputPipe.fileHandleForReading
+        let drained = DispatchSemaphore(value: 0)
         readHandle.readabilityHandler = { handle in
-            tail.append(handle.availableData)
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                drained.signal()
+            } else {
+                tail.append(data)
+            }
         }
 
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
 
         do {
+            try beforeLaunch()
             try process.run()
         } catch {
             readHandle.readabilityHandler = nil
@@ -89,6 +104,7 @@ struct BoundedProcessRunner {
         let pid = process.processIdentifier
 
         let timedOut = finished.wait(timeout: .now() + timeout) == .timedOut
+        var didDrain = false
         if timedOut {
             process.terminate()
             if finished.wait(timeout: .now() + terminationGrace) == .timedOut {
@@ -97,6 +113,10 @@ struct BoundedProcessRunner {
                 #endif
                 _ = finished.wait(timeout: .now() + terminationGrace)
             }
+        } else {
+            // A fast child may exit before its last output has reached the reader. Give it a
+            // bounded chance to drain in case an unexpected descendant holds the pipe open.
+            didDrain = drained.wait(timeout: .now() + terminationGrace) == .success
         }
 
         // The child is gone (or has received the escalation). Detach the callback and close the
@@ -105,11 +125,13 @@ struct BoundedProcessRunner {
         readHandle.readabilityHandler = nil
         try? readHandle.close()
         process.waitUntilExit()
+        let output = tail.snapshot
 
         return Result(
             terminationStatus: process.terminationStatus,
             timedOut: timedOut,
-            diagnosticTail: tail.data,
+            diagnosticTail: output.data,
+            outputWasComplete: didDrain && !output.truncated,
             processIdentifier: pid
         )
     }
@@ -119,17 +141,17 @@ private final class DiagnosticTail: @unchecked Sendable {
     private let lock = NSLock()
     private let limit: Int
     private var storage = Data()
+    private var truncated = false
 
     init(limit: Int) {
         self.limit = max(0, limit)
     }
 
     func append(_ data: Data) {
-        guard !data.isEmpty, limit > 0 else {
-            return
-        }
+        guard !data.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }
+        truncated = truncated || storage.count + data.count > limit
         if data.count >= limit {
             storage = Data(data.suffix(limit))
             return
@@ -140,10 +162,10 @@ private final class DiagnosticTail: @unchecked Sendable {
         }
     }
 
-    var data: Data {
+    var snapshot: (data: Data, truncated: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        return storage
+        return (storage, truncated)
     }
 }
 
@@ -185,6 +207,10 @@ struct DDCCommandLineBackend: Sendable {
         tool = Self.detectTool()
     }
 
+    init(ddcctlURL: URL) {
+        tool = .ddcctl(ddcctlURL)
+    }
+
     var status: DDCBackendStatus {
         guard let tool else {
             return .unavailable
@@ -197,39 +223,73 @@ struct DDCCommandLineBackend: Sendable {
         )
     }
 
-    func setBrightness(_ value: Int, displayIndex: Int) throws {
-        try run(kind: .brightness, value: value, displayIndex: displayIndex)
-    }
-
-    func setContrast(_ value: Int, displayIndex: Int) throws {
-        try run(kind: .contrast, value: value, displayIndex: displayIndex)
-    }
-
-    private func run(kind: DDCControlKind, value: Int, displayIndex: Int) throws {
+    func set(
+        _ kind: DDCControlKind, value: Int, displayIndex: Int, displayID: UInt32,
+        isConnectionValid: () -> Bool
+    ) throws {
         guard let tool else {
             throw DDCBackendError.missingTool
         }
         guard displayIndex > 0 else {
             throw DDCBackendError.invalidDisplayIndex
         }
-
-        let result = try Self.runner.run(
-            executableURL: URL(fileURLWithPath: tool.path),
-            arguments: tool.arguments(
-            kind: kind,
-            value: value.clamped(to: ControlRanges.hardwarePercent),
-            displayIndex: displayIndex
-            )
+        let url = URL(fileURLWithPath: tool.path)
+        // Upstream ddcctl enumerates its displays before handling -h. A saved ordinal can
+        // become stale after hotplug or reordering, so match it against that tool's own list.
+        // The writer enumerates again. A topology change between invocations can still race it.
+        let listing = try run(executable: url, arguments: ["-h"], requireCompleteOutput: true,
+                              isConnectionValid: isConnectionValid)
+        guard let ids = Self.displayIDs(in: listing), ids.indices.contains(displayIndex - 1),
+              ids[displayIndex - 1] == displayID else {
+            throw DDCBackendError.displayIndexMismatch
+        }
+        let arguments = tool.arguments(
+            kind: kind, value: value.clamped(to: ControlRanges.hardwarePercent), displayIndex: displayIndex
         )
+        let output = try run(executable: url, arguments: arguments, isConnectionValid: isConnectionValid)
+        // ddcctl can log a transport failure and still exit with status zero.
+        if output.contains("E: Failed to send DDC command!") {
+            throw DDCBackendError.commandFailed("ddcctl could not send the display command.")
+        }
+    }
 
-        let output = String(data: result.diagnosticTail, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    private static func displayIDs(in listing: String) -> [UInt32]? {
+        let lines = listing.split(whereSeparator: \.isNewline).map { line in
+            // Debug builds print through NSLog, which adds a timestamp and process prefix.
+            let prefix = line.prefixMatch(of: #/[0-9]{4}-[0-9]{2}-[0-9]{2} [^\]]+\] /#)
+            return line[(prefix?.range.upperBound ?? line.startIndex)...]
+        }
+        let records = lines.filter { $0.hasPrefix("D: CGDisplay ") }
+        let ids = records.compactMap { line in
+            line.prefixMatch(of: #/D: CGDisplay \S+ dispID\(#([0-9]+)\) /#).flatMap { UInt32($0.1) }
+        }
+        let counts = lines.filter { $0.hasPrefix("I: found ") }
+        guard counts.count == 1,
+              let count = counts[0].wholeMatch(of: #/I: found ([0-9]+) external displays?/#),
+              Int(count.1) == ids.count, records.count == ids.count,
+              !ids.contains(0), Set(ids).count == ids.count else { return nil }
+        return ids
+    }
+
+    private func run(
+        executable: URL, arguments: [String], requireCompleteOutput: Bool = false,
+        isConnectionValid: () -> Bool
+    ) throws -> String {
+        let result = try Self.runner.run(executableURL: executable, arguments: arguments) {
+            guard isConnectionValid() else { throw DDCBackendError.displayConnectionChanged }
+        }
+        let output = String(decoding: result.diagnosticTail, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if result.timedOut {
             throw DDCBackendError.commandTimedOut(output)
         }
         guard result.terminationStatus == 0 else {
             throw DDCBackendError.commandFailed(output)
         }
+        if requireCompleteOutput, !result.outputWasComplete {
+            throw DDCBackendError.displayIndexMismatch
+        }
+        return output
     }
 
     private static func detectTool() -> Tool? {
