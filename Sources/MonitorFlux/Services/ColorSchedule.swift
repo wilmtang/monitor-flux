@@ -303,14 +303,16 @@ enum ColorSchedule {
     /// each end. A `minute` already inside the arc is returned unchanged (normalized); one outside
     /// snaps to whichever end of the arc is angularly closer.
     private static func clampIntoArc(_ minute: Int, after lower: Int, before upper: Int, minGap: Int) -> Int {
-        let span = circularMinutes(from: lower, to: upper)
-        guard span > 0 else {
-            return normalizedMinute(lower)
-        }
+        let distance = circularMinutes(from: lower, to: upper)
+        // Imported anchors can coincide. Treat tied neighbors as the ends of one full day
+        // so moving this anchor can separate the phases.
+        let span = distance == 0 ? 1440 : distance
         let lo = min(minGap, span / 2)
         let hi = span - lo
         var rel = circularMinutes(from: lower, to: minute)
-        if rel < lo || rel > hi {
+        if distance == 0 {
+            rel = rel.clamped(to: lo...hi)
+        } else if rel < lo || rel > hi {
             rel = circularDistance(minute, lower) <= circularDistance(minute, upper) ? lo : hi
         }
         return normalizedMinute(lower + rel)

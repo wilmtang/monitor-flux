@@ -198,6 +198,42 @@ final class ColorScheduleTests: XCTestCase {
         )
     }
 
+    func testEveryPhaseCanMoveFromThreeTiedAnchors() {
+        for phase in ColorPhase.allCases {
+            XCTAssertEqual(
+                ColorSchedule.clampedStartMinute(15, for: phase, wake: 0, sunset: 0, bedtime: 0),
+                15
+            )
+            XCTAssertEqual(
+                ColorSchedule.clampedStartMinute(-15, for: phase, wake: 0, sunset: 0, bedtime: 0),
+                23 * 60 + 45
+            )
+        }
+    }
+
+    func testEditingUntiedWakeKeepsItSeparateAndCanBreakRemainingTie() {
+        let tied = 21 * 60
+        let wake = ColorSchedule.clampedStartMinute(
+            7 * 60 + 15, for: .daytime, wake: 7 * 60, sunset: tied, bedtime: tied
+        )
+        XCTAssertEqual(wake, 7 * 60 + 15)
+        let sunset = ColorSchedule.clampedStartMinute(
+            tied - 15, for: .sunset, wake: wake, sunset: tied, bedtime: tied
+        )
+        XCTAssertEqual(sunset, 20 * 60 + 45)
+    }
+
+    func testEditsNearTiedNeighborsStayOnTheRequestedSide() {
+        let tied = 21 * 60
+        for direction in [-1, 1] {
+            XCTAssertEqual(
+                ColorSchedule.clampedStartMinute(tied + 14 * direction, for: .daytime,
+                                                wake: tied - direction, sunset: tied, bedtime: tied),
+                tied + 15 * direction
+            )
+        }
+    }
+
     func testClockScheduleChoosesDayAndNight() {
         var preferences = AppPreferences.defaults
         preferences.colorMode = .clock
