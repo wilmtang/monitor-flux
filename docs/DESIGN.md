@@ -52,9 +52,10 @@ These hold across every feature below. Breaking one is a bug, not a trade-off.
   colors** again; its own ticks and the minute timer never restart the deadline. Each tick rebinds
   ownership first, so a changed profile's old baseline is never written. Success, a topology
   change, and quit cancel it. After it expires, the minute timer keeps retrying as before.
-- **Never fully black from the everyday controls.** The unified Brightness slider and the bare
-  media keys bottom out at a readable floor (gamma 15%, AirPlay shade 85% cap). Full black is
-  only reachable via the per-display Advanced **Allow dimming to black** opt-in.
+- **Software brightness safety floor.** The unified Brightness slider, media keys, and Advanced
+  Software brightness slider share the 15% floor for gamma output, including imported values.
+  Full black requires the per-display **Allow dimming to black** opt-in. AirPlay shade opacity is
+  capped at 85%.
 - **The built-in backlight is never driven by the schedule or bare media keys.** macOS already
   manages it (auto-brightness / ambient sensor); MonitorFlux only touches it through the
   manual slider and user-initiated custom hotkeys. Follow built-in brightness only *reads* it —

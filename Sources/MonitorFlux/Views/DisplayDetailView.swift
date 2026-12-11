@@ -423,8 +423,8 @@ struct DisplayDetailView: View {
                 advancedSliderRow(
                     title: "Software brightness",
                     icon: "sun.max",
-                    value: displayPreferences.gammaBrightness,
-                    range: ControlRanges.gammaBrightnessPercent
+                    value: displayPreferences.effectiveGammaBrightness,
+                    range: displayPreferences.softwareBrightnessRange
                 ) { newValue in
                     store.clearSchedulePreview()
                     store.updateDisplayPreferences(for: display) { displayPreferences in

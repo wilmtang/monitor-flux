@@ -37,7 +37,7 @@ enum GammaPlan {
                 // There is deliberately no software-contrast term: it only ever produced a
                 // banding-prone approximation, and the built-in panel — its only would-be user —
                 // has no real contrast control. Contrast is a DDC (external monitor) control only.
-                brightnessPercent: displayPreferences.gammaBrightness
+                brightnessPercent: displayPreferences.effectiveGammaBrightness
             )
             guard !adjustment.isNeutral else {
                 continue

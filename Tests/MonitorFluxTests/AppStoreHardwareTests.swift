@@ -208,6 +208,20 @@ final class AppStoreHardwareTests: XCTestCase {
         }
     }
 
+    func testOptingIntoBlackDoesNotApplyAnOldBelowFloorValue() {
+        withSafeAppStore { store in
+            let display = store.displays.first { $0.key == "mock-display-0" }!
+            store.updateDisplayPreferences(for: display) { $0.gammaBrightness = 0 }
+
+            store.setDimToBlack(true, for: display)
+
+            XCTAssertTrue(store.displayPreferences(for: display).dimToBlack)
+            XCTAssertEqual(store.displayPreferences(for: display).gammaBrightness, 15)
+            store.setUnifiedBrightness(0, for: display)
+            XCTAssertEqual(store.displayPreferences(for: display).gammaBrightness, 0)
+        }
+    }
+
     func testFailedNativeReadKeepsLastKnownLevelAndExposesRecovery() {
         let backend = ReadTestBacklight()
         withSafeAppStore(backend: backend) { store in

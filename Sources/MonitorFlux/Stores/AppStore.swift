@@ -1233,12 +1233,11 @@ final class AppStore: ObservableObject {
     func setDimToBlack(_ isEnabled: Bool, for display: DisplayInfo) {
         clearSchedulePreview()
         updateDisplayPreferences(for: display) { displayPreferences in
-            let isDisabling = displayPreferences.dimToBlack && !isEnabled
+            guard displayPreferences.dimToBlack != isEnabled else { return }
             displayPreferences.dimToBlack = isEnabled
-            // Turning the escape hatch back off is a safety transition, not just a mapping
-            // preference. An unscheduled display may already be physically black; lift its
-            // software component now so the newly advertised 15% floor is true on screen.
-            if isDisabling, !displayPreferences.scheduleBrightness {
+            // Turning on the opt-in must not apply an old sub-floor value. Turning it off
+            // lifts the manual value immediately, or lets the schedule re-split its target.
+            if isEnabled || !displayPreferences.scheduleBrightness {
                 displayPreferences.gammaBrightness = HybridBrightness.restoredSafeGamma(
                     displayPreferences.gammaBrightness
                 )
@@ -1249,7 +1248,7 @@ final class AppStore: ObservableObject {
 
     /// The software floor (percent) for a display's unified brightness control.
     func softwareDimmingFloor(for display: DisplayInfo) -> Int {
-        HybridBrightness.floorPercent(dimToBlack: displayPreferences(for: display).dimToBlack)
+        displayPreferences(for: display).softwareBrightnessRange.lowerBound
     }
 
     // MARK: - Unified brightness (the one Brightness slider per display)

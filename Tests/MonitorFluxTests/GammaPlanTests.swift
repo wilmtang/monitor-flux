@@ -49,6 +49,23 @@ final class GammaPlanTests: XCTestCase {
         XCTAssertEqual(adjustment?.brightnessPercent, 70)
     }
 
+    func testLegacyBlackBrightnessIsFlooredUnlessExplicitlyAllowed() throws {
+        let display = makeDisplay(id: 1)
+        var preferences = AppPreferences.defaults
+        preferences.colorMode = .off
+        preferences.displayPreferences[display.key] = try JSONDecoder().decode(
+            DisplayPreferences.self, from: Data(#"{"gammaBrightness":0}"#.utf8)
+        )
+        XCTAssertEqual(GammaPlan.adjustments(displays: [display], preferences: preferences)[display.id]?.brightnessPercent, 15)
+
+        preferences.displayPreferences[display.key]?.dimToBlack = true
+        XCTAssertEqual(GammaPlan.adjustments(displays: [display], preferences: preferences)[display.id]?.brightnessPercent, 0)
+
+        preferences.displayPreferences[display.key]?.dimToBlack = false
+        preferences.displayPreferences[display.key]?.gammaBrightness = 150
+        XCTAssertEqual(GammaPlan.adjustments(displays: [display], preferences: preferences)[display.id]?.brightnessPercent, 150)
+    }
+
     func testNeutralGammaPlansNoDisplayWrites() {
         let display = makeDisplay(id: 1)
         var preferences = AppPreferences.defaults

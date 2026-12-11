@@ -137,8 +137,7 @@ struct DisplayPreferences: Codable, Equatable, Sendable {
     /// (see `DimmingMode`). Replaces the old `gammaControlsEnabled` gate: the software
     /// brightness *value* now always applies, and the mode only routes the unified control.
     var dimmingMode: DimmingMode?
-    /// Lets the unified Brightness control reach complete black (software floor 0 instead of
-    /// the 15% safety floor). Opt-in from Advanced; brightness-up keys still recover.
+    /// Opt in to a software brightness floor of zero in Advanced.
     var dimToBlack = false
     var ddcDisplayIndex = 1
     var hardwareBrightness = 50
@@ -158,6 +157,14 @@ struct DisplayPreferences: Codable, Equatable, Sendable {
     var dayContrast = 75
     var sunsetContrast = 70
     var nightContrast = 65
+
+    var softwareBrightnessRange: ClosedRange<Int> {
+        HybridBrightness.floorPercent(dimToBlack: dimToBlack)...ControlRanges.gammaBrightnessPercent.upperBound
+    }
+
+    var effectiveGammaBrightness: Int {
+        gammaBrightness.clamped(to: softwareBrightnessRange)
+    }
 
     enum CodingKeys: String, CodingKey {
         case colorEnabled
@@ -710,7 +717,9 @@ extension AppPreferences {
             perDisplay: displayPreferences.mapValues { displayPreferences in
                 [
                     displayPreferences.colorEnabled ? 1 : 0,
+                    // The raw value also drives shade overlays on virtual displays.
                     displayPreferences.gammaBrightness,
+                    displayPreferences.effectiveGammaBrightness,
                 ]
             }
         )

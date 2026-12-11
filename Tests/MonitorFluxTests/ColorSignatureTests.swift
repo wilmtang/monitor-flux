@@ -100,9 +100,8 @@ final class ColorSignatureTests: XCTestCase {
     }
 
     func testDimmingRoutingFieldsDoNotAffectColorSignature() {
-        // The dimming mode and the dim-to-black floor only route the unified control — the
-        // gamma output is the gammaBrightness *value*, so changing them must not trigger a
-        // gamma recompute.
+        // The dimming mode routes the unified control. At neutral brightness the safety
+        // floor has no effect either.
         let before = preferencesWithDisplay()
 
         var mode = before
@@ -112,6 +111,15 @@ final class ColorSignatureTests: XCTestCase {
         var floor = before
         floor.displayPreferences[displayKey]?.dimToBlack = true
         XCTAssertEqual(before.colorSignature, floor.colorSignature)
+    }
+
+    func testSubFloorBrightnessTracksOptInInColorSignature() {
+        var before = preferencesWithDisplay()
+        before.displayPreferences[displayKey]?.gammaBrightness = 0
+
+        var after = before
+        after.displayPreferences[displayKey]?.dimToBlack = true
+        XCTAssertNotEqual(before.colorSignature, after.colorSignature)
     }
 
     func testScheduleAnchorsChangeColorSignature() {
