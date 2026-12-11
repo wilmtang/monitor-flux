@@ -8,11 +8,8 @@ import XCTest
 
 final class Arm64DDCPacketTests: XCTestCase {
     #if arch(arm64)
-    func testHardwareBackendDoesNotAdvertiseIntelFallback() {
-        let status = HardwareDDCBackend().status
-
-        XCTAssertEqual(status.toolName, "Native IOAVService")
-        XCTAssertNil(status.toolPath)
+    func testHardwareBackendReportsNativeAppleSiliconTransport() {
+        XCTAssertEqual(HardwareDDCBackend().name, "Native IOAVService")
     }
     #endif
 

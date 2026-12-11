@@ -126,8 +126,7 @@ MonitorFlux has two separate control paths:
   are pixel-level adjustments made by rewriting the display's gamma table. (AirPlay/wireless
   displays ignore gamma, so their software dimming uses a black overlay window instead.)
 - **Hardware (DDC) path:** brightness and contrast commands sent to an external monitor's
-  firmware over DDC/CI, using native macOS APIs first, with the `ddcctl` command-line tool
-  only as an optional Intel fallback if it already exists on the machine.
+  firmware over DDC/CI using native macOS APIs.
 
 Warmth can be turned off entirely. When it is, MonitorFlux restores the system color
 tables and stops writing gamma. The hardware controls keep working either way.
@@ -217,7 +216,7 @@ for warmth.
 - Each **Display** screen keeps the monitor's everyday controls — brightness and contrast
   (DDC), or the built-in backlight — on the main pane, with warmth enablement on top. **Show
   Advanced Settings** reveals software gamma dimming, the day/night brightness & contrast
-  schedule, and monitor extras (volume, DDC index). **AirPlay/wireless** displays get a
+  schedule, and monitor volume. **AirPlay/wireless** displays get a
   stripped-down pane — overlay dimming only — because they have no hardware controls and ignore
   gamma.
 - The settings window supports **⌘+ / ⌘− / ⌘0** to zoom its text. The chosen size is
@@ -247,11 +246,10 @@ results. ⓘ buttons in the UI explain gamma vs DDC for newcomers.
 ## DDC caveats
 
 DDC/CI support depends on the monitor, cable, dock, GPU path, and what macOS exposes.
-Built-in displays do not use DDC. MonitorFlux uses native macOS DDC APIs — architecture-specific,
-and private on Apple Silicon (the same approach MonitorControl and Lunar use); the `ddcctl`
-command-line tool is an optional Intel-only fallback used when it's already installed and
-the native path fails. MonitorFlux verifies the configured display index against the tool's
-current display list before sending a fallback write. DDC over a Mac's built-in HDMI port is
+Built-in displays do not use DDC. MonitorFlux uses native IOKit on Intel and private IOAVService
+on Apple Silicon. The former Intel `ddcctl` fallback was retired because the tool can resolve a
+display index to a different monitor after discovery. Displays that depended on that fallback
+need a working native IOKit route for hardware controls. DDC over a Mac's built-in HDMI port is
 generally unsupported — use USB-C/DisplayPort. The private API is fine for a personal app but
 is not App-Store-safe.
 

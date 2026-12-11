@@ -139,6 +139,7 @@ struct DisplayPreferences: Codable, Equatable, Sendable {
     var dimmingMode: DimmingMode?
     /// Opt in to a software brightness floor of zero in Advanced.
     var dimToBlack = false
+    /// Kept in backup files for compatibility with older builds.
     var ddcDisplayIndex = 1
     var hardwareBrightness = 50
     var hardwareContrast = 70

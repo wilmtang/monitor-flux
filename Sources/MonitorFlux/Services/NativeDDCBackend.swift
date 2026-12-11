@@ -34,6 +34,12 @@ enum NativeDDCError: LocalizedError, Sendable {
 }
 
 struct NativeDDCBackend: Sendable {
+    private let resolveFramebuffer: @Sendable (CGDirectDisplayID) -> io_service_t
+
+    init(resolveFramebuffer: @escaping @Sendable (CGDirectDisplayID) -> io_service_t = { CGDisplayIOServicePortShim($0) }) {
+        self.resolveFramebuffer = resolveFramebuffer
+    }
+
     func setBrightness(_ value: Int, display: DisplayInfo) throws {
         try setVCPFeature(0x10, value: value, display: display)
     }
@@ -51,7 +57,7 @@ struct NativeDDCBackend: Sendable {
             throw NativeDDCError.builtInDisplay
         }
 
-        let framebuffer = CGDisplayIOServicePortShim(display.id)
+        let framebuffer = resolveFramebuffer(display.id)
         guard framebuffer != 0 else {
             throw NativeDDCError.missingFramebuffer
         }

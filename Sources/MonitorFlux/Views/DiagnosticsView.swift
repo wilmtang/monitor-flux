@@ -104,8 +104,7 @@ struct DiagnosticsView: View {
 
     private var ddcSection: some View {
         Section("DDC") {
-            LabeledContent("Backend", value: store.ddcStatus.toolName)
-            LabeledContent("Fallback path", value: store.ddcStatus.toolPath ?? "None")
+            LabeledContent("Backend", value: store.ddcBackendName)
             LabeledContent("Last status", value: store.ddcMessage)
         }
     }
@@ -312,8 +311,7 @@ struct DiagnosticsReport {
 
         lines.append("")
         lines.append("DDC")
-        lines.append("Backend: \(store.ddcStatus.toolName)")
-        lines.append("Fallback path: \(store.ddcStatus.toolPath ?? "none")")
+        lines.append("Backend: \(store.ddcBackendName)")
         lines.append("Last status: \(store.ddcMessage)")
 
         for display in store.orderedDisplays {

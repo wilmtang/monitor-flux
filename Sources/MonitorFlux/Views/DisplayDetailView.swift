@@ -365,13 +365,6 @@ struct DisplayDetailView: View {
     /// External monitor controls that matter, but not often enough to crowd the default pane.
     private var monitorAdvancedContent: some View {
         advancedGroup("Monitor extras", help: HelpText.ddc, helpTitle: "Monitor controls (DDC/CI)") {
-            if store.ddcStatus.toolPath != nil {
-                Stepper(value: displayBinding(\.ddcDisplayIndex), in: ControlRanges.ddcDisplayIndex) {
-                    LabeledContent("ddcctl display index", value: "\(displayPreferences.ddcDisplayIndex)")
-                }
-                .zoomFont(.body)
-            }
-
             if store.shouldShowVolumeControl(for: display) {
                 advancedSliderRow(
                     title: "Volume",

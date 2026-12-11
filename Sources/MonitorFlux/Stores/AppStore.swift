@@ -200,7 +200,6 @@ final class AppStore: ObservableObject {
         var kind: DDCControlKind
         var value: Int
         var display: DisplayInfo
-        var displayIndex: Int
     }
     private struct DDCPreviewRestore {
         var request: DDCRequest
@@ -796,8 +795,8 @@ final class AppStore: ObservableObject {
         refreshLocationMismatch()
     }
 
-    var ddcStatus: DDCBackendStatus {
-        ddcBackend.status
+    var ddcBackendName: String {
+        ddcBackend.name
     }
 
     /// Request a display refresh (Refresh button, preference replacement, launch). Outside a
@@ -2208,8 +2207,7 @@ final class AppStore: ObservableObject {
             kind: .brightness,
             label: "brightness",
             display: display,
-            value: displayPreferences.hardwareBrightness,
-            displayIndex: displayPreferences.ddcDisplayIndex
+            value: displayPreferences.hardwareBrightness
         )
     }
 
@@ -2219,8 +2217,7 @@ final class AppStore: ObservableObject {
             kind: .contrast,
             label: "contrast",
             display: display,
-            value: displayPreferences.hardwareContrast,
-            displayIndex: displayPreferences.ddcDisplayIndex
+            value: displayPreferences.hardwareContrast
         )
     }
 
@@ -2389,7 +2386,7 @@ final class AppStore: ObservableObject {
         }
         ddcWriteScheduler.replaceValidConnections(Set(verified.map { $0.0.connection }))
         for (key, request) in verified {
-            ddcWriteScheduler.schedule(key: key, operation: ddcOperation(request, connection: key.connection)) { outcome in
+            ddcWriteScheduler.schedule(key: key, operation: ddcOperation(request)) { outcome in
                 if case .failed(let message) = outcome {
                     AppLog.ddc.error("Could not restore preview \(key.control, privacy: .public) before quit: \(message, privacy: .public)")
                 }
@@ -2682,7 +2679,6 @@ final class AppStore: ObservableObject {
             label: label,
             display: display,
             value: value.clamped(to: ControlRanges.hardwarePercent),
-            displayIndex: displayPreferences(for: display).ddcDisplayIndex,
             previewRestoreValue: liveValue
         )
     }
@@ -3075,34 +3071,17 @@ final class AppStore: ObservableObject {
     private func seedMissingDisplayPreferences() {
         var next = preferences
         var changed = false
-        var externalIndex = 1
 
-        for display in displays {
-            if next.displayPreferences[display.key] == nil {
-                // Carry settings forward from the old display-ID key (pre stable-identity
-                // builds) when this monitor is still on the same ID this session, so the
-                // switch to a stable key doesn't reset the user's brightness/contrast/color.
-                let legacyKey = String(display.id)
-                if legacyKey != display.key, let legacy = next.displayPreferences[legacyKey] {
-                    next.displayPreferences[display.key] = legacy
-                    next.displayPreferences[legacyKey] = nil
-                } else {
-                    var displayPreferences = DisplayPreferences()
-                    displayPreferences.ddcDisplayIndex = display.isBuiltIn ? 1 : externalIndex
-                    // `dimmingMode` stays unset: `dimmingMode(for:)` resolves the per-kind
-                    // default (externals hybrid, built-in hardware-only).
-                    next.displayPreferences[display.key] = displayPreferences
-                }
-                changed = true
+        for display in displays where next.displayPreferences[display.key] == nil {
+            // Carry settings forward from the old display-ID key (pre stable-identity builds).
+            let legacyKey = String(display.id)
+            if legacyKey != display.key, let legacy = next.displayPreferences[legacyKey] {
+                next.displayPreferences[display.key] = legacy
+                next.displayPreferences[legacyKey] = nil
+            } else {
+                next.displayPreferences[display.key] = DisplayPreferences()
             }
-
-            // Only real (DDC-capable) externals advance the ddcctl fallback index. The built-in and
-            // AirPlay/virtual displays never take the ddcctl path, so counting them would push the
-            // number ddcctl assigns to the wired monitors that sort after them — e.g. an AirPlay
-            // display between two wired ones would shift the second wired monitor's index by one.
-            if !display.isBuiltIn, !display.isVirtual {
-                externalIndex += 1
-            }
+            changed = true
         }
 
         if changed {
@@ -3142,7 +3121,6 @@ final class AppStore: ObservableObject {
         label: String,
         display: DisplayInfo,
         value: Int,
-        displayIndex: Int,
         previewRestoreValue: Int? = nil
     ) {
         guard canUseDDC(for: display) else {
@@ -3163,7 +3141,7 @@ final class AppStore: ObservableObject {
         case .contrast: "contrast"
         }
         let key = DDCWriteKey(connection: connection, control: control)
-        let request = DDCRequest(kind: kind, value: value, display: display, displayIndex: displayIndex)
+        let request = DDCRequest(kind: kind, value: value, display: display)
         var entry: DDCPreviewEntry?
         if let previewRestoreValue {
             var restore = request
@@ -3176,7 +3154,7 @@ final class AppStore: ObservableObject {
             // the obligation only when the scheduler reports a settled successful write.
             previewDDCRestores[key]?.request = request
         }
-        let operation = ddcOperation(request, connection: connection)
+        let operation = ddcOperation(request)
         ddcWriteScheduler.schedule(
             key: key,
             operation: { [entry] in
@@ -3211,10 +3189,9 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func ddcOperation(_ request: DDCRequest, connection: DDCConnectionToken) -> DDCWriteScheduler.Operation {
+    private func ddcOperation(_ request: DDCRequest) -> DDCWriteScheduler.Operation {
         let backend = ddcBackend
         let fakeDDCWrite = fakeDDCWrite
-        let isConnectionValid = ddcWriteScheduler.validityCheck(for: connection)
         return {
             if let fakeDDCWrite {
                 try fakeDDCWrite(request.kind, request.value, request.display)
@@ -3222,11 +3199,9 @@ final class AppStore: ObservableObject {
             }
             switch request.kind {
             case .brightness:
-                try backend.setBrightness(request.value, display: request.display, fallbackIndex: request.displayIndex,
-                                          isConnectionValid: isConnectionValid)
+                try backend.setBrightness(request.value, display: request.display)
             case .contrast:
-                try backend.setContrast(request.value, display: request.display, fallbackIndex: request.displayIndex,
-                                        isConnectionValid: isConnectionValid)
+                try backend.setContrast(request.value, display: request.display)
             }
         }
     }

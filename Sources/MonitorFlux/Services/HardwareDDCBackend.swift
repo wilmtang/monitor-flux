@@ -3,50 +3,28 @@
 // Affero General Public License v3.0 or later. See LICENSE. No warranty.
 
 import CoreGraphics
-import Foundation
 
-#if !arch(arm64)
-enum HardwareDDCError: LocalizedError, Sendable {
-    case nativeAndFallbackFailed(native: String, fallback: String)
-
-    var errorDescription: String? {
-        switch self {
-        case .nativeAndFallbackFailed(let native, let fallback):
-            "Native DDC failed: \(native). Fallback failed: \(fallback)"
-        }
-    }
+enum DDCControlKind: Sendable {
+    case brightness
+    case contrast
 }
-#endif
 
 struct HardwareDDCBackend: Sendable {
     #if arch(arm64)
     private let arm64 = Arm64DDCBackend()
     #else
-    private let native = NativeDDCBackend()
-    private let commandLine = DDCCommandLineBackend()
+    private let native: NativeDDCBackend
+
+    init(native: NativeDDCBackend = NativeDDCBackend()) {
+        self.native = native
+    }
     #endif
 
-    var status: DDCBackendStatus {
+    var name: String {
         #if arch(arm64)
-        return DDCBackendStatus(
-            isAvailable: true,
-            toolName: "Native IOAVService",
-            toolPath: nil
-        )
+        "Native IOAVService"
         #else
-        if commandLine.status.isAvailable {
-            return DDCBackendStatus(
-                isAvailable: true,
-                toolName: "Native IOKit + \(commandLine.status.toolName)",
-                toolPath: commandLine.status.toolPath
-            )
-        }
-
-        return DDCBackendStatus(
-            isAvailable: true,
-            toolName: "Native IOKit",
-            toolPath: nil
-        )
+        "Native IOKit"
         #endif
     }
 
@@ -70,40 +48,24 @@ struct HardwareDDCBackend: Sendable {
         #endif
     }
 
-    func setBrightness(
-        _ value: Int, display: DisplayInfo, fallbackIndex: Int, isConnectionValid: () -> Bool
-    ) throws {
+    // Writes follow the native display route. An ordinal-only tool such as ddcctl
+    // can resolve the same index to another monitor after discovery or hotplug.
+    func setBrightness(_ value: Int, display: DisplayInfo) throws {
         #if arch(arm64)
         try arm64.setBrightness(value, display: display)
         #else
-        try perform(
-            primary: { try native.setBrightness(value, display: display) },
-            fallback: {
-                try commandLine.set(.brightness, value: value, displayIndex: fallbackIndex,
-                                    displayID: display.id, isConnectionValid: isConnectionValid)
-            }
-        )
+        try native.setBrightness(value, display: display)
         #endif
     }
 
-    func setContrast(
-        _ value: Int, display: DisplayInfo, fallbackIndex: Int, isConnectionValid: () -> Bool
-    ) throws {
+    func setContrast(_ value: Int, display: DisplayInfo) throws {
         #if arch(arm64)
         try arm64.setContrast(value, display: display)
         #else
-        try perform(
-            primary: { try native.setContrast(value, display: display) },
-            fallback: {
-                try commandLine.set(.contrast, value: value, displayIndex: fallbackIndex,
-                                    displayID: display.id, isConnectionValid: isConnectionValid)
-            }
-        )
+        try native.setContrast(value, display: display)
         #endif
     }
 
-    /// Volume has no `ddcctl` fallback (Intel-only tool, and volume support varies),
-    /// so it uses the native architecture backend only.
     func setVolume(_ value: Int, display: DisplayInfo) throws {
         #if arch(arm64)
         try arm64.setVolume(value, display: display)
@@ -111,26 +73,4 @@ struct HardwareDDCBackend: Sendable {
         try native.setVolume(value, display: display)
         #endif
     }
-
-    /// Try the native (architecture-specific) backend, then `ddcctl` if it exists,
-    /// reporting both errors when neither works.
-    #if !arch(arm64)
-    private func perform(primary: () throws -> Void, fallback: () throws -> Void) throws {
-        do {
-            try primary()
-        } catch let primaryError {
-            guard commandLine.status.isAvailable else {
-                throw primaryError
-            }
-            do {
-                try fallback()
-            } catch let fallbackError {
-                throw HardwareDDCError.nativeAndFallbackFailed(
-                    native: primaryError.localizedDescription,
-                    fallback: fallbackError.localizedDescription
-                )
-            }
-        }
-    }
-    #endif
 }

@@ -169,8 +169,7 @@ pkill -x MonitorFlux || true
 - `Services/GammaTemperatureService.swift`: the only CoreGraphics gamma writer.
 - `Services/NativeDDCBackend.swift`: Intel IOKit IOFramebuffer DDC/CI writes.
 - `Services/Arm64DDCBackend.swift`: Apple Silicon DDC via the private `IOAVService`.
-- `Services/HardwareDDCBackend.swift`: arch-selected native DDC (`#if arch(arm64)`)
-  plus the optional `ddcctl` fallback.
+- `Services/HardwareDDCBackend.swift`: arch-selected native DDC (`#if arch(arm64)`).
 - `Services/NativeBrightnessBackend.swift`: real backlight for the built-in/Apple
   panels via the private DisplayServices framework (resolved with `dlopen`/`dlsym`).
 - `Services/LocationService.swift`: CoreLocation one-shot fix for the solar schedule.
@@ -266,8 +265,9 @@ pkill -x MonitorFlux || true
 - Keep hardware DDC separate from gamma in naming and state. The unified Brightness control
   is the one deliberate blend of the two, and it goes through `HybridBrightness` +
   `AppStore.setUnifiedBrightness` only — never mix DDC and gamma ad hoc in a view or feature.
-- Do not make Homebrew tools required. `ddcctl` is fallback only, and it is
-  Intel-only — on Apple Silicon `Arm64DDCBackend` (IOAVService) is the real path.
+- Do not make Homebrew tools required. Keep DDC writes bound to the display route identity.
+  Tools such as `ddcctl` resolve numeric positions anew for each write, so a discovery check
+  cannot bind a later write to the verified monitor.
 - The menu bar popup is `QuickControlsView` with `.menuBarExtraStyle(.window)` and
   live sliders (MonitorControl-style). Continuous drags go through the 45 ms
   leading-edge throttle in `AppStore.scheduleDDC` (a trailing write settles on the
