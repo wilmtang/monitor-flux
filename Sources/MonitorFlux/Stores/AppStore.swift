@@ -68,8 +68,12 @@ final class AppStore: ObservableObject {
             if endPreview {
                 // Restore the now scheduled brightness/contrast the preview overrode, deferred so
                 // the restore's hardware writes don't re-enter this didSet.
+                let resetGeneration = colorResetGeneration
                 DispatchQueue.main.async { [weak self] in
-                    self?.restoreHardwarePreview(endedHardwarePreview)
+                    guard let self else { return }
+                    self.restoreHardwarePreview(
+                        endedHardwarePreview, restoreSoftwareBrightness: self.colorResetGeneration == resetGeneration
+                    )
                 }
             }
         }
@@ -184,6 +188,7 @@ final class AppStore: ObservableObject {
     /// (f.lux-style) instead of being snapped back on the next tick. See `ScheduledHardware`.
     private var scheduledHardwareState = ScheduledHardware.State()
     private var hardwarePreviewJournal = HardwarePreviewJournal()
+    private var colorResetGeneration = 0
     /// Caches the one-time off-main parse of the offline place index; see `loadedPlaceIndex()`.
     private var placeIndexTask: Task<PlaceIndex, Never>?
     private let placeIndexLoader: @Sendable () -> PlaceIndex
@@ -2300,6 +2305,14 @@ final class AppStore: ObservableObject {
     }
 
     func disableColorAndRestore() {
+        colorResetGeneration += 1
+        // Detach the preview before changing preferences. Its snapshot still owns the DDC
+        // restoration, while this reset owns the software brightness and warmth.
+        let hadPreview = schedulePreviewMinute != nil
+        let previewEntries = hardwarePreviewJournal.end()
+        if hadPreview {
+            schedulePreviewMinute = nil
+        }
         // `didSet` -> `reconcileColor` restores the tables, nils the temperature,
         // and updates `colorMessage` from the gamma service.
         let changed = updateGlobalPreferencesReportingChange { preferences in
@@ -2310,13 +2323,13 @@ final class AppStore: ObservableObject {
                 preferences.displayPreferences[key]?.gammaBrightness = 100
             }
         }
-        // Pressing it again with output already neutral is an explicit retry of a failed restore:
-        // the equality gate above suppressed the reconcile, so attempt once now and give the
-        // retry a fresh bounded window. Healthy state (nothing owed) does nothing.
-        if !changed, !gammaService.pendingRestoreOwners.isEmpty {
+        // Even if preferences were already neutral, the preview may have applied a temporary LUT.
+        // Pressing the button again also gives a failed restore a fresh bounded retry window.
+        if !changed, hadPreview || !gammaService.pendingRestoreOwners.isEmpty {
             armedRestoreOwners.removeAll()
             reconcileColor()
         }
+        restoreHardwarePreview(previewEntries, restoreSoftwareBrightness: false)
     }
 
     /// Arm one bounded restore-retry episode when a restore owner newly fails; cancel it once
@@ -2645,7 +2658,8 @@ final class AppStore: ObservableObject {
     }
 
     private func restoreHardwarePreview(
-        _ entries: [HardwarePreviewKey: HardwarePreviewJournal.Entry]
+        _ entries: [HardwarePreviewKey: HardwarePreviewJournal.Entry],
+        restoreSoftwareBrightness: Bool = true
     ) {
         guard !topologyIsSettling else { return }
         for (key, entry) in entries {
@@ -2660,10 +2674,10 @@ final class AppStore: ObservableObject {
                     if let hardware = brightness.hardware {
                         setHardwareBrightness(hardware, for: display)
                     }
-                    if let gamma = brightness.gamma {
+                    if restoreSoftwareBrightness, let gamma = brightness.gamma {
                         updateDisplayPreferences(for: display) { $0.gammaBrightness = gamma }
                     }
-                } else {
+                } else if restoreSoftwareBrightness {
                     applyScheduledBrightness(entry.liveTarget, for: display)
                 }
             case .contrast:

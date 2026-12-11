@@ -109,6 +109,68 @@ final class AppStoreHardwareTests: XCTestCase {
         }
     }
 
+    func testColorResetEndsPreviewWithoutRestoringOldDimming() {
+        withSafeAppStore { store in
+            let display = store.displays.first { $0.key == "mock-display-0" }!
+            for mode in [ColorMode.clock, .manual, .off] {
+                store.updateGlobalPreferences { $0.colorMode = mode }
+                store.updateDisplayPreferences(for: display) { p in
+                    p.dimmingMode = .automatic
+                    p.scheduleBrightness = true
+                    p.gammaBrightness = 33
+                    p.hardwareBrightness = 23
+                }
+                store.previewHardwareSchedule(atMinute: 22 * 60)
+                store.disableColorAndRestore()
+
+                let drained = expectation(description: "previously deferred preview restoration would run")
+                DispatchQueue.main.async { drained.fulfill() }
+                wait(for: [drained], timeout: 1)
+                XCTAssertNil(store.schedulePreviewMinute)
+                XCTAssertNil(store.currentTemperature)
+                XCTAssertEqual(store.preferences.colorMode, .off)
+                XCTAssertEqual(store.displayPreferences(for: display).gammaBrightness, 100)
+                XCTAssertEqual(store.displayPreferences(for: display).hardwareBrightness, 23)
+                XCTAssertTrue(store.displayPreferences(for: display).scheduleBrightness)
+            }
+        }
+    }
+
+    func testColorResetEndsPreviewWithAlreadyNeutralPreferences() {
+        withSafeAppStore { store in
+            store.updateGlobalPreferences { $0.colorMode = .off }
+            let preferences = store.preferences
+            store.previewHardwareSchedule(atMinute: 22 * 60)
+            let previewMessage = store.colorMessage
+
+            store.disableColorAndRestore()
+
+            XCTAssertNil(store.schedulePreviewMinute)
+            XCTAssertEqual(store.preferences, preferences)
+            XCTAssertNotEqual(store.colorMessage, previewMessage)
+        }
+    }
+
+    func testColorResetSupersedesAnAlreadyQueuedSoftwareRestore() {
+        withSafeAppStore { store in
+            let display = store.displays.first { $0.key == "mock-display-0" }!
+            store.updateGlobalPreferences { $0.colorMode = .clock }
+            store.updateDisplayPreferences(for: display) { p in
+                p.dimmingMode = .software
+                p.scheduleBrightness = true
+                p.gammaBrightness = 33
+            }
+            store.previewHardwareSchedule(atMinute: 22 * 60)
+            store.updateGlobalPreferences { $0.colorMode = .manual }
+            store.disableColorAndRestore()
+
+            let drained = expectation(description: "deferred preview restoration has run")
+            DispatchQueue.main.async { drained.fulfill() }
+            wait(for: [drained], timeout: 1)
+            XCTAssertEqual(store.displayPreferences(for: display).gammaBrightness, 100)
+        }
+    }
+
     func testInactivePhaseEditDuringPreviewKeepsTheHeldManualOverride() {
         withSafeAppStore { store in
             let display = store.displays.first { $0.key == "mock-display-0" }!
