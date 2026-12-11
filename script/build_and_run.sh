@@ -15,14 +15,39 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 BUNDLE_ID="${MONITORFLUX_BUNDLE_ID:-$DEFAULT_BUNDLE_ID}"
 APP_BUNDLE="${MONITORFLUX_APP_BUNDLE:-$DIST_DIR/$APP_NAME.app}"
-if [ "$MODE" = "--verify" ] || [ "$MODE" = "verify" ]; then
-  BUNDLE_ID="${MONITORFLUX_BUNDLE_ID:-$DEFAULT_BUNDLE_ID.Verification}"
-  APP_BUNDLE="${MONITORFLUX_APP_BUNDLE:-$DIST_DIR/$APP_NAME-Verify.app}"
-fi
-if [ "$MODE" = "--test" ] || [ "$MODE" = "test" ]; then
-  BUNDLE_ID="${MONITORFLUX_BUNDLE_ID:-$DEFAULT_BUNDLE_ID.Testing}"
-  APP_BUNDLE="${MONITORFLUX_APP_BUNDLE:-$DIST_DIR/$APP_NAME-Test.app}"
-fi
+case "$MODE" in
+  --verify|verify)
+    swift "$ROOT_DIR/script/launch_test_app.swift" --check-display >/dev/null
+    # The verifier owns a fresh bundle and defaults domain, even when the developer has
+    # exported custom settings for the live bundle.
+    verify_dir="$(mktemp -d "${TMPDIR:-/tmp}/monitorflux-verify.XXXXXXXX")"
+    BUNDLE_ID="$DEFAULT_BUNDLE_ID.Verification.${verify_dir##*.}"
+    APP_BUNDLE="$verify_dir/$APP_NAME.app"
+    verify_pid=""
+    cleanup_verify() {
+      local result=$?
+      if [ -n "$verify_pid" ] && kill -0 "$verify_pid" >/dev/null 2>&1; then
+        kill -TERM "$verify_pid" >/dev/null 2>&1 || true
+        for _ in {1..40}; do
+          kill -0 "$verify_pid" >/dev/null 2>&1 || break
+          sleep 0.05
+        done
+        if kill -0 "$verify_pid" >/dev/null 2>&1; then
+          echo "verify failed: the fixture did not exit after SIGTERM" >&2
+          result=1
+        fi
+      fi
+      /usr/bin/defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
+      rm -rf "$verify_dir"
+      exit "$result"
+    }
+    trap cleanup_verify EXIT
+    ;;
+  --test|test)
+    BUNDLE_ID="$DEFAULT_BUNDLE_ID.Testing"
+    APP_BUNDLE="$DIST_DIR/$APP_NAME-Test.app"
+    ;;
+esac
 APP_CONTENTS="$APP_BUNDLE/Contents"
 APP_MACOS="$APP_CONTENTS/MacOS"
 APP_RESOURCES="$APP_CONTENTS/Resources"
@@ -131,8 +156,7 @@ codesign --force --sign "${SIGN_ID:--}" "$APP_BUNDLE" >/dev/null 2>&1 || true
 
 # In safe mode the app drives its UI but performs no gamma/DDC/backlight writes, so it
 # doesn't fight f.lux/MonitorControl or flicker the screen. Used for verify/smoke runs.
-# BACKGROUND=1 adds `open -g` so the app doesn't grab focus — used by --verify so building
-# during a test run doesn't interrupt the developer.
+# BACKGROUND=1 adds `open -g` for interactive launches.
 open_app() {
   local bg_flag=""
   if [ "${BACKGROUND:-0}" = "1" ]; then
@@ -173,24 +197,17 @@ case "$MODE" in
     /usr/bin/log stream --info --style compact --predicate "subsystem == \"$BUNDLE_ID\""
     ;;
   --verify|verify)
-    # Give every automated launch its own whole defaults domain (including AppKit defaults),
-    # and also enable the app-side write guard. Launch through NSWorkspace so we get the exact
-    # child PID; never use pgrep/pkill, which could match a user's already-running MonitorFlux.
-    /usr/bin/defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
-    verify_pid="$(
+    # Launch through NSWorkspace to get the exact child PID for cleanup.
+    launched_pid="$(
       MONITORFLUX_SAFE_MODE=1 MONITORFLUX_SUPPRESS_PERSISTENCE=1 \
         swift "$ROOT_DIR/script/launch_test_app.swift" "$APP_BUNDLE"
     )"
-    cleanup_verify() {
-      if kill -0 "$verify_pid" >/dev/null 2>&1; then
-        kill -TERM "$verify_pid" >/dev/null 2>&1 || true
-        for _ in {1..40}; do
-          kill -0 "$verify_pid" >/dev/null 2>&1 || break
-          sleep 0.05
-        done
-      fi
-    }
-    trap cleanup_verify EXIT
+    if ! [[ "$launched_pid" =~ ^[1-9][0-9]{0,9}$ ]] ||
+       [ "$launched_pid" -le 1 ] || [ "$launched_pid" -gt 2147483647 ]; then
+      echo "verify failed: launcher returned an invalid PID" >&2
+      exit 1
+    fi
+    verify_pid="$launched_pid"
     sleep 1
     kill -0 "$verify_pid" >/dev/null 2>&1
     # A fresh verifier domain must not consume onboarding or persist any preference blob.
@@ -198,9 +215,6 @@ case "$MODE" in
       echo "verify failed: automated launch persisted preferences" >&2
       exit 1
     fi
-    cleanup_verify
-    trap - EXIT
-    /usr/bin/defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
     ;;
   *)
     echo "usage: $0 [run|--safe|--test|--bundle|--debug|--logs|--telemetry|--verify]" >&2

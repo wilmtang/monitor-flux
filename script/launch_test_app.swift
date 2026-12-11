@@ -36,13 +36,13 @@ var result: Result<pid_t, Error>?
 NSWorkspace.shared.openApplication(at: bundleURL, configuration: configuration) { application, error in
     if let error {
         result = .failure(error)
-    } else if let application {
-        result = .success(application.processIdentifier)
+    } else if let pid = application?.processIdentifier, pid > 1 {
+        result = .success(pid)
     } else {
         result = .failure(NSError(
             domain: "MonitorFluxLaunch",
             code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "Launch returned no application"]
+            userInfo: [NSLocalizedDescriptionKey: "Launch returned no usable application PID"]
         ))
     }
 }
