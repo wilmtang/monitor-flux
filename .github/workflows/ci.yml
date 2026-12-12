@@ -19,6 +19,9 @@ jobs:
       - name: Run tests
         run: swift test
 
+      - name: Run Intel DDC hotplug probe self-test
+        run: ./script/verify_intel_ddc_hotplug.sh self-test
+
   release:
     name: DMG release
     runs-on: macos-26
