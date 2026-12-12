@@ -217,7 +217,8 @@ struct NativeDDCBackend: Sendable {
         }
     }
 
-    private static func readEDID(transact: BusTransaction) -> DisplayIdentity.EDID? {
+    // The hotplug probe uses this same read to verify the original monitor before the swap.
+    static func readEDID(transact: BusTransaction) -> DisplayIdentity.EDID? {
         let size = DisplayIdentity.EDID.baseBlockSize
         var block = [UInt8](repeating: 0, count: size)
         var offset: UInt8 = 0

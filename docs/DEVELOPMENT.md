@@ -84,25 +84,28 @@ other monitor-control apps so their reconnect behavior cannot change the replace
    ./script/verify_intel_ddc_hotplug.sh write "$original" 44
    ```
 
-3. Leave the original on the test cable and start the swap test. At the prompt, the original
-   framebuffer is retained and its I²C connection is open. Connect the replacement on the same
-   cable and port, wait for its picture, then press Enter.
+3. Leave the original on the test cable and start the swap test. The probe verifies the original
+   monitor’s live EDID before prompting and keeps that I²C connection open. Wait for the prompt,
+   connect the replacement on the same cable and port, wait for its picture, then press Enter.
 
    ```sh
    ./script/verify_intel_ddc_hotplug.sh swap "$original" "$replacement"
    ```
 
-Swap mode forwards only the EDID base-block read. That includes the offset byte sent to the
-EDID device. Any other transaction, including a DDC/CI write to `0x6E`, is blocked before IOKit
-and fails the run with exit code `1`. A pass (exit `0`) requires a live EDID matching the specified
-replacement, a backend rejection, and zero write attempts. A disconnected bus, unreadable EDID,
-or a different identity yields an inconclusive result (exit `2`) when no write was attempted.
-If the link reports the original EDID after the physical swap, the resulting write attempt
-is blocked and fails the run.
+Swap mode forwards only synchronous EDID base-block reads, including the offset byte sent to
+the EDID device. The probe checks every bus the backend tries.
+
+- **Pass (exit `0`)** requires the original EDID before the prompt and the specified replacement’s
+  EDID rejected by the fallback on that same open bus, with zero write attempts across all buses.
+- **Fail (exit `1`)** means the fallback reported success or attempted a disallowed transaction.
+  The probe blocks every such transaction before IOKit, including a DDC/CI write to `0x6E` on
+  a later retry. A link that keeps reporting the original EDID can trigger this write attempt.
+- **Inconclusive (exit `2`)** covers an unverified original, a disconnected bus, or a replacement
+  seen only on another bus, provided no write was attempted.
 
 For on-wire confirmation, first capture the positive control on the display-facing link.
 Then capture through the swap and probe exit and check for zero writes to DDC/CI address
-`0x37` in seven-bit notation. The probe exercises replacement before the live EDID read.
+`0x37` in seven-bit notation. The probe exercises replacement between the two live EDID reads.
 
 Run `./script/verify_intel_ddc_hotplug.sh self-test` on either architecture to check the
 write veto and result handling with simulated I²C.

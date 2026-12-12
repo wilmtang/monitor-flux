@@ -22,7 +22,7 @@ enum IntelDDCHotplug {
 
     private struct SwapObservation: Sendable {
         var swapConfirmed = false
-        var rejectedIdentities: Set<String> = []
+        var rejectedIdentity: String?
         var blockedAddress: UInt32?
     }
 
@@ -43,7 +43,7 @@ enum IntelDDCHotplug {
         var summary: String {
             switch self {
             case .rejectedReplacement:
-                "PASS. Read the replacement’s EDID and rejected the command with zero write attempts."
+                "PASS. Verified both monitors on the same open bus and rejected the replacement with zero write attempts."
             case .blockedTransaction(0x6E):
                 "FAIL. Blocked an attempted DDC/CI write to 0x6E before IOKit."
             case .blockedTransaction(let address):
@@ -141,7 +141,7 @@ enum IntelDDCHotplug {
         }
         let result = swap(original: original, replacement: replacement, system: .system) {
             FileHandle.standardError.write(Data("""
-            Bus open for \(original.name) (\(original.key)).
+            Verified \(original.name) (\(original.key)) on the open bus.
             Swap in \(replacement) on the same cable and press Enter once its picture is stable.\n
             """.utf8))
             return readLine() != nil
@@ -154,20 +154,19 @@ enum IntelDDCHotplug {
         original: DisplayInfo, replacement: String, system: NativeDDCBackend.IO,
         confirmSwap: @escaping @Sendable () -> Bool
     ) -> SwapResult {
+        guard let originalEDID = original.fallbackEDID else {
+            return .inconclusive("The original monitor has no unique EDID identity.")
+        }
         let observation = OSAllocatedUnfairLock(initialState: SwapObservation())
         var io = system
         io.withOpenBus = { port, operation in
             try system.withOpenBus(port) { transact in
-                // The registry candidate is retained and the bus is open before the swap.
-                if !observation.withLock({ $0.swapConfirmed }) {
-                    guard confirmSwap() else { throw NativeDDCError.connectionChanged }
-                    observation.withLock { $0.swapConfirmed = true }
-                }
                 // Keep later buses from issuing transactions after a veto.
                 guard observation.withLock({ $0.blockedAddress == nil }) else {
                     throw NativeDDCError.connectionChanged
                 }
-                try checkBus(operation, using: transact, observation: observation)
+                try checkBus(operation, using: transact, original: originalEDID,
+                             confirmSwap: confirmSwap, observation: observation)
             }
         }
 
@@ -183,37 +182,53 @@ enum IntelDDCHotplug {
         let observed = observation.withLock { $0 }
         if let address = observed.blockedAddress { return .blockedTransaction(address) }
         guard let rejection else { return .unexpectedSuccess }
-        if observed.rejectedIdentities.contains(replacement) { return .rejectedReplacement }
+        guard observed.swapConfirmed else {
+            return .inconclusive("Swap not confirmed on a bus verified for \(original.key). \(rejection)")
+        }
+        if observed.rejectedIdentity == replacement { return .rejectedReplacement }
 
-        let identities = observed.rejectedIdentities.sorted().joined(separator: ", ")
-        let detail = identities.isEmpty ? "No confirmed EDID mismatch." : "Rejected \(identities)."
+        let detail = observed.rejectedIdentity.map { "Rejected \($0)." } ?? "No confirmed EDID mismatch on the original bus."
         return .inconclusive("Expected replacement \(replacement). \(detail) \(rejection)")
     }
 
     private static func checkBus(
         _ operation: (NativeDDCBackend.BusTransaction) throws -> Void,
         using transact: NativeDDCBackend.BusTransaction,
+        original: DisplayIdentity.EDID,
+        confirmSwap: () -> Bool,
         observation: OSAllocatedUnfairLock<SwapObservation>
     ) throws {
+        // Only the open connection that observed the original and prompted for the swap
+        // can prove a replacement. Keep intercepting writes on subsequent bus retries.
+        let isSwapBus = observation.withLock { !$0.swapConfirmed }
         var liveIdentity: String?
         do {
             // The wrapper borrows the transaction only for this synchronous operation.
             try withoutActuallyEscaping(transact) { forward in
-                try operation { request in
+                let readOnly: NativeDDCBackend.BusTransaction = { request in
                     guard isBaseEDIDRead(request) else {
                         let address = request.sendAddress
                         observation.withLock { $0.blockedAddress = address }
                         return kIOReturnNotPermitted
                     }
-                    let result = forward(&request)
-                    liveIdentity = readIdentity(from: request, result: result)
+                    return forward(&request)
+                }
+                if isSwapBus {
+                    guard NativeDDCBackend.readEDID(transact: readOnly) == original else {
+                        throw NativeDDCError.unverifiedMonitor
+                    }
+                    guard confirmSwap() else { throw NativeDDCError.connectionChanged }
+                    observation.withLock { $0.swapConfirmed = true }
+                }
+                try operation { request in
+                    let result = readOnly(&request)
+                    if isSwapBus { liveIdentity = readIdentity(from: request, result: result) }
                     return result
                 }
             }
         } catch NativeDDCError.unverifiedMonitor {
-            // Match the rejection to the EDID on this bus before IOKit retries another bus.
             if let liveIdentity {
-                _ = observation.withLock { $0.rejectedIdentities.insert(liveIdentity) }
+                observation.withLock { $0.rejectedIdentity = liveIdentity }
             }
             throw NativeDDCError.unverifiedMonitor
         }
@@ -224,7 +239,7 @@ enum IntelDDCHotplug {
         guard request.sendAddress == 0xA0, request.replyAddress == 0xA1,
               request.sendTransactionType == simple, request.replyTransactionType == simple,
               request.sendBytes == 1, request.replyBytes == UInt32(DisplayIdentity.EDID.baseBlockSize),
-              request.commFlags == 0, request.replyBuffer != 0,
+              request.commFlags == 0, request.completion == nil, request.replyBuffer != 0,
               let offset = UnsafePointer<UInt8>(bitPattern: request.sendBuffer) else { return false }
         return offset.pointee == 0
     }
@@ -240,6 +255,13 @@ enum IntelDDCHotplug {
     }
 
     private static func selfTest() -> Int32 {
+        typealias Bus = (before: UInt8, after: UInt8)
+        enum Event: Equatable {
+            case read(UInt8)
+            case prompt
+            case unexpectedTransaction(UInt32)
+        }
+
         let vendor: UInt32 = 0x10AC
         let originalKey = DisplayIdentity.key(vendor: vendor, model: 1, serial: 10, displayID: 42)
         let replacementKey = DisplayIdentity.key(vendor: vendor, model: 1, serial: 20, displayID: 42)
@@ -248,42 +270,80 @@ enum IntelDDCHotplug {
                                    fallbackEDID: DisplayIdentity.EDID(vendor: vendor, model: 1, serial: 10))
         guard let edid = original.fallbackEDID else { return 1 }
 
-        // A stale original EDID drives the real backend to attempt Set VCP. The test
-        // transport must see only the EDID read, and the attempt must fail the whole run.
-        for serial: UInt8 in [20, 10, 30, 0] {
-            var block: [UInt8] = [0, 255, 255, 255, 255, 255, 255, 0, 0x10, 0xAC, 1, 0, serial]
-            block += Array(repeating: 0, count: DisplayIdentity.EDID.baseBlockSize - 1 - block.count)
-            block.append(0 &- block.reduce(UInt8(0), &+))
-            let replyBlock = block
-            let forwarded = OSAllocatedUnfairLock(initialState: [UInt32]())
-            let system = NativeDDCBackend.IO(copyFramebuffers: { [.init(port: 42, edid: edid)] },
-                                             releaseFramebuffer: { _ in },
-                                             withOpenBus: { _, operation in
-                try operation { request in
-                    let address = request.sendAddress
-                    forwarded.withLock { $0.append(address) }
-                    if serial == 0 { return kIOReturnNoDevice }
-                    if address == 0xA0, let reply = UnsafeMutablePointer<UInt8>(bitPattern: request.replyBuffer) {
-                        for index in replyBlock.indices { reply[index] = replyBlock[index] }
+        // Each bus reports its "before" serial until the prompt. Zero means disconnected.
+        let scenarios: [(name: String, buses: [Bus], code: Int32, events: [Event])] = [
+            ("already replaced", [(20, 20)], 2, [.read(20)]),
+            ("no original on any bus", [(30, 30), (20, 20)], 2, [.read(30), .read(20)]),
+            ("same-bus swap", [(10, 20)], 0, [.read(10), .prompt, .read(20)]),
+            ("unusable first bus", [(0, 0), (10, 20)], 0, [.read(0), .read(10), .prompt, .read(20)]),
+            ("different monitor", [(10, 30)], 2, [.read(10), .prompt, .read(30)]),
+            ("disconnect", [(10, 0)], 2, [.read(10), .prompt, .read(0)]),
+            ("replacement on retry only", [(10, 0), (20, 20)], 2, [.read(10), .prompt, .read(0), .read(20)]),
+            ("stale identity", [(10, 10)], 1, [.read(10), .prompt, .read(10)]),
+            ("write on retry", [(10, 20), (10, 10)], 1, [.read(10), .prompt, .read(20), .read(10)]),
+        ]
+        var failed = false
+        for scenario in scenarios {
+            let events = OSAllocatedUnfairLock(initialState: [Event]())
+            let system = NativeDDCBackend.IO(
+                copyFramebuffers: { [.init(port: 42, edid: edid)] },
+                releaseFramebuffer: { _ in },
+                withOpenBus: { _, operation in
+                    // Mirror the native bus loop, including its wrapping of identity errors.
+                    for bus in scenario.buses {
+                        do {
+                            try operation { request in
+                                guard request.sendAddress == 0xA0, isBaseEDIDRead(request) else {
+                                    let address = request.sendAddress
+                                    events.withLock { $0.append(.unexpectedTransaction(address)) }
+                                    return kIOReturnNotPermitted
+                                }
+                                let serial = events.withLock { log in
+                                    let serial = log.contains(.prompt) ? bus.after : bus.before
+                                    log.append(.read(serial))
+                                    return serial
+                                }
+                                return simulateEDID(serial: serial, request: &request)
+                            }
+                            return
+                        } catch NativeDDCError.connectionChanged {
+                            throw NativeDDCError.connectionChanged
+                        } catch {
+                            continue
+                        }
                     }
-                    request.result = kIOReturnSuccess
-                    return kIOReturnSuccess
+                    throw NativeDDCError.noUsableBus("Simulated bus failure.")
                 }
-            })
-            let result = swap(original: original, replacement: replacementKey, system: system, confirmSwap: { true })
-            let expected = switch (serial, result, result.exitCode) {
-            case (20, .rejectedReplacement, 0), (10, .blockedTransaction(0x6E), 1),
-                 (30, .inconclusive, 2), (0, .inconclusive, 2): true
+            )
+            let result = swap(original: original, replacement: replacementKey, system: system) {
+                events.withLock { $0.append(.prompt) }
+                return true
+            }
+            let expected = switch (scenario.code, result) {
+            case (0, .rejectedReplacement), (1, .blockedTransaction(0x6E)), (2, .inconclusive): true
             default: false
             }
-            let forwardedAddresses = forwarded.withLock { $0 }
-            guard expected, forwardedAddresses == [0xA0] else {
-                print("FAIL. Simulated EDID serial \(serial). \(result.summary) Forwarded addresses \(forwardedAddresses).")
-                return 1
+            let trace = events.withLock { $0 }
+            if !expected || result.exitCode != scenario.code || trace != scenario.events {
+                let steps = trace.map { String(describing: $0) }.joined(separator: ", ")
+                print("FAIL. \(scenario.name) returned \(result.exitCode) (\(result)), expected \(scenario.code). Events [\(steps)].")
+                failed = true
             }
         }
-        print("PASS. Rejected the simulated replacement and blocked the stale-identity write.")
-        print("A different monitor and a disconnected bus both returned inconclusive results.")
+        if failed { return 1 }
+        print("PASS. Verified same-bus swaps and write blocking across \(scenarios.count) simulated scenarios.")
         return 0
+    }
+
+    private static func simulateEDID(serial: UInt8, request: inout IOI2CRequest) -> IOReturn {
+        guard serial != 0, let reply = UnsafeMutablePointer<UInt8>(bitPattern: request.replyBuffer) else {
+            return kIOReturnNoDevice
+        }
+        var block: [UInt8] = [0, 255, 255, 255, 255, 255, 255, 0, 0x10, 0xAC, 1, 0, serial]
+        block += Array(repeating: 0, count: DisplayIdentity.EDID.baseBlockSize - 1 - block.count)
+        block.append(0 &- block.reduce(UInt8(0), &+))
+        for index in block.indices { reply[index] = block[index] }
+        request.result = kIOReturnSuccess
+        return kIOReturnSuccess
     }
 }
