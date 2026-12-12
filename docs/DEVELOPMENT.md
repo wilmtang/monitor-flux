@@ -61,6 +61,52 @@ To set it by hand: `MONITORFLUX_SAFE_MODE=1 open -n dist/MonitorFlux.app` (`open
 shell environment to the launched app). Live `run` is intentionally *not* safe — that's when you
 want MonitorFlux to actually control your displays.
 
+## Intel DDC hotplug probe
+
+Use [the hotplug probe](../script/verify_intel_ddc_hotplug.sh) from a Terminal session on a
+physical Intel Mac with macOS 14 or later and the Swift 6 development tools. The probe uses the
+production Intel backend with direct framebuffer lookup forced to miss. Quit MonitorFlux and any
+other monitor-control apps so their reconnect behavior cannot change the replacement’s settings.
+
+1. Enable DDC/CI on two external monitors with distinct EDID serials. Keep Terminal on a
+   separate screen. Connect each monitor on the test cable and run the list command to save
+   its full identity key. Set `original` and `replacement` to those keys.
+
+   ```sh
+   ./script/verify_intel_ddc_hotplug.sh list
+   ```
+
+2. Reconnect the original and run a positive control. **This sends a real brightness command.**
+   Choose a level from 10 to 90 a few points from the current setting. Verify the change in the
+   monitor’s own menu and restore the previous level there. Safe mode disables this command.
+
+   ```sh
+   ./script/verify_intel_ddc_hotplug.sh write "$original" 44
+   ```
+
+3. Leave the original on the test cable and start the swap test. At the prompt, the original
+   framebuffer is retained and its I²C connection is open. Connect the replacement on the same
+   cable and port, wait for its picture, then press Enter.
+
+   ```sh
+   ./script/verify_intel_ddc_hotplug.sh swap "$original" "$replacement"
+   ```
+
+Swap mode forwards only the EDID base-block read. That includes the offset byte sent to the
+EDID device. Any other transaction, including a DDC/CI write to `0x6E`, is blocked before IOKit
+and fails the run with exit code `1`. A pass (exit `0`) requires a live EDID matching the specified
+replacement, a backend rejection, and zero write attempts. A disconnected bus, unreadable EDID,
+or a different identity yields an inconclusive result (exit `2`) when no write was attempted.
+If the link reports the original EDID after the physical swap, the resulting write attempt
+is blocked and fails the run.
+
+For on-wire confirmation, first capture the positive control on the display-facing link.
+Then capture through the swap and probe exit and check for zero writes to DDC/CI address
+`0x37` in seven-bit notation. The probe exercises replacement before the live EDID read.
+
+Run `./script/verify_intel_ddc_hotplug.sh self-test` on either architecture to check the
+write veto and result handling with simulated I²C.
+
 ## UI test / screenshot hooks
 
 Use `./script/build_and_run.sh --test` for background captures. It creates an isolated
