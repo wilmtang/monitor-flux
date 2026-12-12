@@ -52,4 +52,19 @@ final class DisplayIdentityTests: XCTestCase {
         let keys = DisplayIdentity.keys(for: sources)
         XCTAssertEqual(keys, ["v610-m42808", "v4-m41462-s555"])
     }
+
+    func testPhysicalWriteIdentitiesExcludeDuplicatesAndMissingSerials() {
+        let sources: [DisplayIdentity.Source] = [
+            .init(vendor: 0x10AC, model: 0x4ABC, serial: 42, displayID: 1),
+            .init(vendor: 0x10AC, model: 0x4ABC, serial: 42, displayID: 2),
+            .init(vendor: 0x10AC, model: 0x4ABC, serial: 0, displayID: 3),
+            .init(vendor: 0x10AC, model: 0x4ABC, serial: UInt32.max, displayID: 4),
+            .init(vendor: 0x10AC, model: 0x4ABC, serial: 54, displayID: 5),
+            .init(vendor: 0x10AC, model: 0x4ABC, serial: 0x0101_0101, displayID: 6),
+        ]
+
+        XCTAssertEqual(DisplayIdentity.uniqueEDIDs(for: sources), [
+            5: DisplayIdentity.EDID(vendor: 0x10AC, model: 0x4ABC, serial: 54)!
+        ])
+    }
 }

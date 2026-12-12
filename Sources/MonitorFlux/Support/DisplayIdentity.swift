@@ -12,11 +12,58 @@ import Foundation
 /// EDID (vendor / model / serial), which the same physical panel reports every time, and only
 /// fall back to the display ID when the EDID reports nothing usable (some virtual displays).
 enum DisplayIdentity {
+    /// A per-unit E-EDID identity. A missing or placeholder serial cannot distinguish two
+    /// monitors of the same model and cannot authorize a fallback hardware write.
+    struct EDID: Hashable, Sendable {
+        static let baseBlockSize = 128
+        private static let header: [UInt8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]
+
+        let vendor: UInt32
+        let model: UInt32
+        let serial: UInt32
+
+        init?(vendor: UInt32, model: UInt32, serial: UInt32) {
+            guard vendor > 0, vendor <= 0x7FFF, model <= UInt16.max,
+                  serial != 0, serial != UInt32.max, serial != 0x0101_0101 else { return nil }
+            self.vendor = vendor
+            self.model = model
+            self.serial = serial
+        }
+
+        init?(baseBlock: [UInt8]) {
+            guard baseBlock.count == Self.baseBlockSize,
+                  baseBlock.starts(with: Self.header),
+                  baseBlock.reduce(UInt8(0), &+) == 0 else { return nil }
+            // E-EDID packs the vendor in big-endian order. Product and serial are little-endian.
+            let vendor = UInt32(baseBlock[8]) << 8 | UInt32(baseBlock[9])
+            let model = UInt32(baseBlock[10]) | UInt32(baseBlock[11]) << 8
+            let serial = UInt32(baseBlock[12]) | UInt32(baseBlock[13]) << 8
+                | UInt32(baseBlock[14]) << 16 | UInt32(baseBlock[15]) << 24
+            self.init(vendor: vendor, model: model, serial: serial)
+        }
+    }
+
     struct Source: Equatable {
         var vendor: UInt32
         var model: UInt32
         var serial: UInt32
         var displayID: UInt32
+    }
+
+    /// Refuse both displays when they advertise the same EDID identity. The preference
+    /// suffix assigned by `keys(for:)` cannot disambiguate a physical write.
+    static func uniqueEDIDs(for sources: [Source]) -> [UInt32: EDID] {
+        guard Set(sources.map(\.displayID)).count == sources.count else { return [:] }
+        let identities = sources.compactMap { source in
+            EDID(vendor: source.vendor, model: source.model, serial: source.serial).map {
+                (id: source.displayID, edid: $0)
+            }
+        }
+        let groups = Dictionary(grouping: identities, by: \.edid)
+        return Dictionary(uniqueKeysWithValues: groups.values.compactMap { group in
+            guard group.count == 1, let match = group.first else { return nil }
+            return (match.id, match.edid)
+        })
     }
 
     /// The base key for a single display. Identical panels (same vendor/model/serial) map to

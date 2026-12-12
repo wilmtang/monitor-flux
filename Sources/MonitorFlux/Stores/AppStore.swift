@@ -2375,6 +2375,7 @@ final class AppStore: ObservableObject {
             guard let display = online.first(where: {
                 $0.id == key.connection.routingID && $0.effectiveID == key.connection.effectiveID
                     && $0.key == key.connection.persistentKey && $0.isDDCTransportEligible
+                    && $0.fallbackEDID == restore.request.display.fallbackEDID
             }) else { return nil }
             var request = restore.request
             request.display = display
@@ -2386,7 +2387,7 @@ final class AppStore: ObservableObject {
         }
         ddcWriteScheduler.replaceValidConnections(Set(verified.map { $0.0.connection }))
         for (key, request) in verified {
-            ddcWriteScheduler.schedule(key: key, operation: ddcOperation(request)) { outcome in
+            ddcWriteScheduler.schedule(key: key, operation: ddcOperation(request, connection: key.connection)) { outcome in
                 if case .failed(let message) = outcome {
                     AppLog.ddc.error("Could not restore preview \(key.control, privacy: .public) before quit: \(message, privacy: .public)")
                 }
@@ -3154,7 +3155,7 @@ final class AppStore: ObservableObject {
             // the obligation only when the scheduler reports a settled successful write.
             previewDDCRestores[key]?.request = request
         }
-        let operation = ddcOperation(request)
+        let operation = ddcOperation(request, connection: connection)
         ddcWriteScheduler.schedule(
             key: key,
             operation: { [entry] in
@@ -3189,9 +3190,10 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func ddcOperation(_ request: DDCRequest) -> DDCWriteScheduler.Operation {
+    private func ddcOperation(_ request: DDCRequest, connection: DDCConnectionToken) -> DDCWriteScheduler.Operation {
         let backend = ddcBackend
         let fakeDDCWrite = fakeDDCWrite
+        let isConnectionValid = ddcWriteScheduler.validityCheck(for: connection)
         return {
             if let fakeDDCWrite {
                 try fakeDDCWrite(request.kind, request.value, request.display)
@@ -3199,9 +3201,9 @@ final class AppStore: ObservableObject {
             }
             switch request.kind {
             case .brightness:
-                try backend.setBrightness(request.value, display: request.display)
+                try backend.setBrightness(request.value, display: request.display, isConnectionValid: isConnectionValid)
             case .contrast:
-                try backend.setContrast(request.value, display: request.display)
+                try backend.setContrast(request.value, display: request.display, isConnectionValid: isConnectionValid)
             }
         }
     }
@@ -3221,6 +3223,7 @@ final class AppStore: ObservableObject {
                   $0.id == display.id
                       && $0.effectiveID == display.effectiveID
                       && $0.key == display.key
+                      && $0.fallbackEDID == display.fallbackEDID
               })
         else {
             return nil

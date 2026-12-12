@@ -78,6 +78,13 @@ These hold across every feature below. Breaking one is a bug, not a trade-off.
   and AirPlay/virtual displays use a shade overlay; neither participates in DDC capability
   allocation or writes. This prevents a virtual display from borrowing a physical monitor's
   IOAVService on Apple Silicon.
+- **Intel DDC fallback.** When direct framebuffer lookup fails, brightness and contrast can
+  use a unique vendor, product, and serial number from the settled display inventory. The
+  IOKit registry suggests the framebuffer. A fresh, checksum-validated EDID read verifies the
+  monitor on the same open I²C bus that sends the write, after which the worker checks its
+  topology token again. A hotplug can leave stale registry data, and a KVM can mask a swap by
+  presenting the same EDID. The bus read and DDC/CI write are separate hardware transactions.
+  [Apple's I²C interface documentation](https://developer.apple.com/documentation/iokit/ioi2cinterface_h_user-space)
 
 ## Warmth and the color schedule
 

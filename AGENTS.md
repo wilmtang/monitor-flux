@@ -167,7 +167,10 @@ pkill -x MonitorFlux || true
   Drives `AppStore.locationMismatch` → a dismissible `WarningCard`; a searched location is never
   overwritten automatically (`locationFollowsDevice` gates the every-launch Core Location re-fix).
 - `Services/GammaTemperatureService.swift`: the only CoreGraphics gamma writer.
-- `Services/NativeDDCBackend.swift`: Intel IOKit IOFramebuffer DDC/CI writes.
+- `Services/NativeDDCBackend.swift`: Intel IOKit IOFramebuffer DDC/CI writes. If CoreGraphics
+  supplies no framebuffer, brightness and contrast can use a unique EDID identity captured in
+  the complete display inventory. Verify live EDID on the same open I²C bus before any
+  fallback write and recheck the scheduler's connection token after the read.
 - `Services/Arm64DDCBackend.swift`: Apple Silicon DDC via the private `IOAVService`.
 - `Services/HardwareDDCBackend.swift`: arch-selected native DDC (`#if arch(arm64)`).
 - `Services/NativeBrightnessBackend.swift`: real backlight for the built-in/Apple

@@ -11,6 +11,8 @@ struct DisplayInfo: Identifiable, Hashable, Sendable {
     /// Stable identity used to key preferences — survives reconnects/reboots, unlike `id`.
     /// See `DisplayIdentity`.
     let persistentID: String
+    /// Captured from a complete display inventory, before its routing IDs can be recycled.
+    let fallbackEDID: DisplayIdentity.EDID?
     let frameDescription: String
     let isBuiltIn: Bool
     /// AirPlay / virtual display: gamma writes don't take effect, so software dimming uses a
@@ -27,7 +29,8 @@ struct DisplayInfo: Identifiable, Hashable, Sendable {
         frameDescription: String,
         isBuiltIn: Bool,
         isVirtual: Bool = false,
-        mirrorMaster: CGDirectDisplayID? = nil
+        mirrorMaster: CGDirectDisplayID? = nil,
+        fallbackEDID: DisplayIdentity.EDID? = nil
     ) {
         self.id = id
         self.name = name
@@ -38,6 +41,7 @@ struct DisplayInfo: Identifiable, Hashable, Sendable {
         self.isBuiltIn = isBuiltIn
         self.isVirtual = isVirtual
         self.mirrorMaster = mirrorMaster
+        self.fallbackEDID = fallbackEDID
     }
 
     /// The preferences key for this display. Stable across reconnects (see `persistentID`).

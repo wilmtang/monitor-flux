@@ -247,11 +247,11 @@ results. ⓘ buttons in the UI explain gamma vs DDC for newcomers.
 
 DDC/CI support depends on the monitor, cable, dock, GPU path, and what macOS exposes.
 Built-in displays do not use DDC. MonitorFlux uses native IOKit on Intel and private IOAVService
-on Apple Silicon. The former Intel `ddcctl` fallback was retired because the tool can resolve a
-display index to a different monitor after discovery. Displays that depended on that fallback
-need a working native IOKit route for hardware controls. DDC over a Mac's built-in HDMI port is
-generally unsupported — use USB-C/DisplayPort. The private API is fine for a personal app but
-is not App-Store-safe.
+on Apple Silicon. If macOS cannot resolve the Intel framebuffer directly, brightness and
+contrast can fall back to an IOKit route that verifies the monitor's manufacturer, model, and
+serial on the open connection. Missing or ambiguous identity prevents a fallback write.
+DDC over a Mac's built-in HDMI port is generally unsupported — use USB-C/DisplayPort. The
+private API is fine for a personal app but is not App-Store-safe.
 
 ## Run
 

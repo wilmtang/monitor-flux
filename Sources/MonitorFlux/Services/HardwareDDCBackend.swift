@@ -48,21 +48,19 @@ struct HardwareDDCBackend: Sendable {
         #endif
     }
 
-    // Writes follow the native display route. An ordinal-only tool such as ddcctl
-    // can resolve the same index to another monitor after discovery or hotplug.
-    func setBrightness(_ value: Int, display: DisplayInfo) throws {
+    func setBrightness(_ value: Int, display: DisplayInfo, isConnectionValid: () -> Bool) throws {
         #if arch(arm64)
         try arm64.setBrightness(value, display: display)
         #else
-        try native.setBrightness(value, display: display)
+        try native.setBrightness(value, display: display, isConnectionValid: isConnectionValid)
         #endif
     }
 
-    func setContrast(_ value: Int, display: DisplayInfo) throws {
+    func setContrast(_ value: Int, display: DisplayInfo, isConnectionValid: () -> Bool) throws {
         #if arch(arm64)
         try arm64.setContrast(value, display: display)
         #else
-        try native.setContrast(value, display: display)
+        try native.setContrast(value, display: display, isConnectionValid: isConnectionValid)
         #endif
     }
 

@@ -18,7 +18,7 @@ final class DisplayService {
             screenNames[CGDirectDisplayID(number.uint32Value)] = screen.localizedName
         }
 
-        var maxDisplays: UInt32 = 16
+        let maxDisplays: UInt32 = 16
         var displayIDs = Array(repeating: CGDirectDisplayID(0), count: Int(maxDisplays))
         var displayCount: UInt32 = 0
         let error = CGGetOnlineDisplayList(maxDisplays, &displayIDs, &displayCount)
@@ -31,23 +31,31 @@ final class DisplayService {
                 }
                 return CGDirectDisplayID(number.uint32Value)
             }
-            return makeDisplayInfos(ids: fallbackIDs, names: screenNames)
+            return makeDisplayInfos(ids: fallbackIDs, names: screenNames, inventoryIsComplete: false)
         }
 
-        if displayCount == maxDisplays {
-            maxDisplays = displayCount + 8
-            displayIDs = Array(repeating: CGDirectDisplayID(0), count: Int(maxDisplays))
-            _ = CGGetOnlineDisplayList(maxDisplays, &displayIDs, &displayCount)
+        var inventoryIsComplete = displayCount < maxDisplays
+        if !inventoryIsComplete {
+            let capacity = maxDisplays + 8
+            var expanded = Array(repeating: CGDirectDisplayID(0), count: Int(capacity))
+            var count: UInt32 = 0
+            if CGGetOnlineDisplayList(capacity, &expanded, &count) == .success {
+                displayIDs = expanded
+                displayCount = count
+                inventoryIsComplete = count < capacity
+            }
         }
 
-        return makeDisplayInfos(ids: Array(displayIDs.prefix(Int(displayCount))), names: screenNames)
+        return makeDisplayInfos(ids: Array(displayIDs.prefix(Int(displayCount))), names: screenNames,
+                                inventoryIsComplete: inventoryIsComplete)
     }
 
     /// Build `DisplayInfo`s with stable EDID-based keys. Keys are assigned across the whole
     /// set at once so identical monitors (which share an EDID identity) can be disambiguated.
     private func makeDisplayInfos(
         ids: [CGDirectDisplayID],
-        names: [CGDirectDisplayID: String]
+        names: [CGDirectDisplayID: String],
+        inventoryIsComplete: Bool
     ) -> [DisplayInfo] {
         let sources = ids.map { id in
             DisplayIdentity.Source(
@@ -58,13 +66,15 @@ final class DisplayService {
             )
         }
         let keys = DisplayIdentity.keys(for: sources)
+        let fallbackEDIDs = inventoryIsComplete ? DisplayIdentity.uniqueEDIDs(for: sources) : [:]
 
         return zip(ids, keys)
             .map { id, persistentID in
                 makeDisplayInfo(
                     id: id,
                     name: names[id] ?? "Display \(id)",
-                    persistentID: persistentID
+                    persistentID: persistentID,
+                    fallbackEDID: fallbackEDIDs[id]
                 )
             }
             .sorted { first, second in
@@ -78,7 +88,8 @@ final class DisplayService {
     private func makeDisplayInfo(
         id: CGDirectDisplayID,
         name: String,
-        persistentID: String
+        persistentID: String,
+        fallbackEDID: DisplayIdentity.EDID?
     ) -> DisplayInfo {
         let bounds = CGDisplayBounds(id)
         // User-facing resolution ("3440 × 1440", like System Settings) — the frame origin is
@@ -94,7 +105,8 @@ final class DisplayService {
             frameDescription: size,
             isBuiltIn: CGDisplayIsBuiltin(id) != 0,
             isVirtual: CoreDisplayInfo.isVirtual(id),
-            mirrorMaster: mirrored == 0 ? nil : mirrored
+            mirrorMaster: mirrored == 0 ? nil : mirrored,
+            fallbackEDID: fallbackEDID
         )
     }
 }
